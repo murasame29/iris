@@ -2,6 +2,8 @@
 
 [Iris #3](https://github.com/murasame29/iris/issues/3) の検証用。固定の BusyBox がファイルを編集し、テスト用 HTTP サーバーを起動する。実モデルやリポジトリの内容、実際の認証情報は使わない。
 
+[M1 の実行基盤](../../docs/adr/0002-execution.md#実行基盤の比較) に Kubernetes Agent Sandbox を採用した。追加の RuntimeClass は任意。以下のコマンドは検証専用で、運用先に Controller を導入するものではない。
+
 リポジトリのルートで実行する。
 
 ```sh
@@ -25,6 +27,7 @@ npm run poc:gvisor
 - Restricted を強制する Namespace で [CNI による初回通信の遮断](../network/) を検証する。続いて NetworkPolicy を適用し、2 つの Sandbox を起動する。非 root の UID 10001 が各 Pod 専用の `emptyDir` に同名のファイルを書き、両方が起動した後で内容を照合する。ホームにダミーの認証情報を置く。Pod 設定とマウントも検査する。
 - Run の readiness は Pod 内からループバックに接続し、本人の Run 名が返るか検査する。Run への Ingress を拒否し、Egress は同じ Namespace の `role=allowed` の TCP 8080 に限定する。Pod IP を直接使う。まず対照用 Pod 間で疎通を確認し、両 Run から許可先への接続成功と、他方の Run および許可外 Pod への接続失敗を確かめる。`kubectl exec` 自体の失敗では合格にしない。
 - A の完了を Pod の Succeeded で確認して削除する。B は稼働中に削除してキャンセルを模擬する。A を同名で再作成し、UID が変わり古い作業ファイルやホームが存在しないことを確認する。最後は [shutdownTime と shutdownPolicy](https://github.com/kubernetes-sigs/agent-sandbox/blob/v1.0.15/api/v1beta1/sandbox_types.go) による自動削除を待つ。手動削除時の待機時間と期限到達を含む待機時間は区別して出力する。
+- [実行先の照合](ownership.ts) では、Sandbox 作成時に返った UID と、Run ラベルに一致する唯一の Pod の所有者を照合する。稼働中、Ready、再起動なしを確認し、削除中の Pod は使わない。通し検証は編集許可を待った後にも Pod の UID を再照合する。明示的な削除には Sandbox の UID を条件として指定し、同名の別リソースを削除しない。照合と `kubectl exec` は別の API 呼び出しであり、照合直後の差し替えを原子的に防ぐものではない。
 
 ## 2027-01-01 の実測
 
@@ -39,6 +42,12 @@ WSL2 の Ubuntu 24.04.4 で Docker 29.5.3、kubectl 1.36.0、kind 0.33.0、Kuber
 | 期限切れによる自動削除 | 20 秒の期限到達までを含め、削除待ちは 22,010 ms |
 
 検証後に Run の Pod、Sandbox、PVC、Service が残っていないことを確認し、kind クラスタも削除した。
+
+### M1 の実行基盤決定時の再検証
+
+同じ固定版で別の kind クラスタを作成した。追加した UID 照合と、Pod 起動時の再起動・削除状態の検査に合格。起動直後の遮断は 3/3 件成功し、2 Run とも許可先の応答を確認した。相互の接続と禁止先への接続はタイムアウトし、試験後にも対照から禁止先への疎通を確認した。正常終了時の削除待ちは 1,596 ms、実行中のキャンセルは 4,088 ms。同名で再作成すると Sandbox と Pod の UID が両方変わり、期限到達を含め 22,016 ms で自動回収された。使い捨てクラスタも削除した。
+
+運用候補では固定版の CRD だけを API サーバーに `--dry-run=server` で送信し、受理された。試験の前後に CRD がないことを確認した。Controller の導入、Cilium と組み合わせた Sandbox の実行、未信頼コードの安全性はこの検査の対象外。
 
 ## ランタイムの選択
 
@@ -132,4 +141,4 @@ RoleBinding の設定後、Deployment を起動する前に、管理者が `kube
 
 この制限は Controller が指定する起動内容に適用される。管理側が入力を渡すために使う `kubectl exec` は別の権限であり、Controller の Role には含めない。
 
-kind の標準ランタイム上の検証は、CRD のライフサイクルと通信・マウント設定に限る。gVisor の検証範囲は上記の固定ワークロードに限る。Kata、他ノードからの到達性、全プロトコルの遮断、データの物理消去は未検証。要件を満たさない場合は同じ検査を Job で実行して比較する。
+kind の標準ランタイム上の検証は、CRD のライフサイクルと通信・マウント設定に限る。gVisor の検証範囲は上記の固定ワークロードに限る。Kata、他ノードからの到達性、全プロトコルの遮断、データの物理消去は未検証。[Job との比較](../network/#job-の終了と回収) は別の環境で実施した。Job への自動切り替えは行わない。

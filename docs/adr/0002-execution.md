@@ -17,24 +17,26 @@
 
 ## 実行基盤の比較
 
-Run の生存期間を管理する方式と、コードを閉じ込める仕組みを独立に選ぶ。表の実測は固定の検証課題に限る。
+**M1 では Kubernetes Agent Sandbox を採用する。** 1 Run の中で編集とテストを繰り返し、同じ一時領域を使える。終了・キャンセル時は明示的に破棄し、管理側が停止しても期限で回収できる。再試行は新しい Sandbox で始める。必要な CRD と Controller がない運用先では開始を拒否し、Job や直接作成した Pod に自動で切り替えない。
+
+この決定は Run の生存期間の管理に適用する。コードを隔離するランタイムの選択と、CI 用の独立した環境は別に扱う。以下の実測は固定の検証課題に限る。
 
 | 候補 | 適する処理 | 採否と再検討条件 |
 | --- | --- | --- |
-| [Kubernetes Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/) | 1 回の依頼を開始し、ログを流し、終了後に回収する | 初回の実装候補。追加 CRD が不要で、[3 台で終了・取消・期限切れを確認](../../poc/network/#job-の終了と回収)。プロセスが重複起動し得るため、同じ試行にモデル実行権を二重に渡さない |
-| [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) | 同じ作業環境で複数回指示し、編集中の状態を維持する | 対話型の第一候補。[kind で検証済み](../../poc/sandbox/)。運用先で CRD、Controller の権限と回収を検証する |
+| [Kubernetes Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/) | 1 回の依頼を開始し、ログを流し、終了後に回収する | M1 では見送り。一括処理が必要になれば再検討。追加 CRD が不要で、[3 台で終了・取消・期限切れを確認](../../poc/network/#job-の終了と回収)。プロセスが重複起動し得るため、同じ試行にモデル実行権を二重に渡さない |
+| [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) | 同じ作業環境で複数回指示し、編集中の状態を維持する | M1 の Run に採用。[kind で検証済み](../../poc/sandbox/)。運用先で CRD、Controller の権限と回収を検証する |
 | [Pod を直接管理](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/) | 固定プロセスを小さな構成で起動する | 追加 CRD は不要。[通信試験](../../poc/network/) に使用。親プロセスが停止しても期限と削除を追跡する仕組みを Iris で持つ必要があり、初期採用は見送る |
-| [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox) | API 経由でファイル、コマンド、環境の生存期間を操作する | Kubernetes 外の実行先を同じ API で扱いたい場合の比較候補。認可、通信経路、回収をもう一つのサービスにまたがって検証する必要がある。未実測 |
+| [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox) | API 経由でファイル、コマンド、環境の生存期間を操作する | M1 では見送り。Kubernetes 外の実行先を同じ API で扱う必要が生じたら再検討。認可、通信経路、回収をもう一つのサービスにまたがって検証する必要がある。未実測 |
 | [KubeVirt の VirtualMachineInstance](https://kubevirt.io/user-guide/user_workloads/virtual_machine_instances/) | Run ごとにゲスト OS が必要な処理を起動する | VM ごとの OS 構成が必要になった時点で再検討。ゲストイメージ、起動時間、仮想化対応ノード、ゲストとの通信を評価する。未実測 |
 
 **追加ランタイムは任意で、隔離は必須。** [Kubernetes の通常のコンテナ](https://kubernetes.io/docs/concepts/security/multi-tenancy/) はホストのカーネルを共有する。Job の終了や NetworkPolicy の成功だけではカーネル境界の安全性を示せない。gVisor、Kata、[EKS Nitro Sandboxes](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing.html) などは Pod を動かす方式の候補。環境側で分離した使い捨て VM を用意する構成も評価対象にできる。
 
 ## 共通インターフェースと開始条件
 
-管理側で実行先とプロファイルの版を固定する。リポジトリの内容や Agent の指示で、実行先・権限・イメージ・ネットワーク設定を上書きさせない。
+M1 のアダプターは Agent Sandbox のみ。共通部分には Sandbox の CRD や Kubernetes 固有の Pod 設定を公開しない。管理側で実行先とプロファイルの版を固定する。リポジトリの内容や Agent の指示で、実行先・権限・イメージ・ネットワーク設定を上書きさせない。
 
 1. Run ID、試行番号、入力 SHA、期限、必要な操作を受け取る。外部呼び出しに先立ち、同一試行の実行権を一度だけ確保する。
-2. 実行アダプターが専用の環境を払い出し、管理側が払い出し先の識別子と有効な設定を記録する。必要な機能が欠ける場合や確認できない場合は停止する。別の実行先に自動で切り替えない。
+2. 実行アダプターが専用の環境を払い出し、管理側が払い出し先の識別子と有効な設定を記録する。Agent Sandbox では作成時の UID と Pod の所有者を照合する。同名での再作成や待機中の Pod の差し替えを検知したら、古い実行の入力を渡さない。必要な機能が欠ける場合や確認できない場合は停止する。別の実行先に自動で切り替えない。
 3. 対象のコードや秘密値を渡す前に、検証済みの実行構成と一致することを確認する。起動初期から送受信を既定拒否にし、必要な通信だけを許可する。他 Run、管理 API、ノードのメタデータ、ホストのソケットやファイルにアクセスさせない。非 root、権限昇格禁止、資源上限、作業領域の分離を強制する。
 4. 進捗と結果を Run に結び付ける。失効・停止・期限切れでは新規操作と配信を止め、環境を破棄する。回収失敗時は再利用を禁止し、管理側の再起動後にも識別子で追跡する。
 
@@ -44,4 +46,4 @@ Run の生存期間を管理する方式と、コードを閉じ込める仕組�
 
 - [ローカル CI](../../poc/ci/) と [Crew の再検証](../../poc/harness/crew-live.md) は、固定した検証用プログラムを再生成して実行する。一般のリポジトリを入力に取る経路には転用しない。
 - [Gitea の固定課題](../../poc/gitea/) では Runner とテストが同一コンテナだった。実リポジトリの検証には、Runner の資格情報と通信経路を引き継がない別の実行環境を使い、改変されたテスト出力で成功にならないことを確認する。
-- 運用候補では 3 台で通信と回収を確認した。Agent と CI の双方について、実行開始前の制限、資格情報や他 Run へのアクセス拒否、停止・期限切れ・重複起動時の回収を一つの構成で確認するまで、実リポジトリの実行は保留する。
+- 運用候補で確認したのは 3 台の Pod と Job の通信・回収。[Agent Sandbox の CRD のサーバー側 dry-run](../../poc/sandbox/#m1-の実行基盤決定時の再検証) は成功した。CRD は未導入で、既存 CNI 上で Controller と Admission を組み合わせた実測が残る。Agent と CI の双方について、実行開始前の制限、資格情報や他 Run へのアクセス拒否、停止・期限切れ・重複起動時の回収を一つの構成で確認するまで、実リポジトリの実行は保留する。

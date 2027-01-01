@@ -4,6 +4,8 @@ Kubernetes 上で動くセルフホスト型の開発エージェント基盤。
 
 現在は [M0 技術検証](https://github.com/murasame29/iris/issues/1)。Kiro CLI、ローカル推論の Codex ACP、標準 KAS を使う Kiro Crew で、加算の修正から Gitea Actions の再テストと差分復元まで確認した。[設計方針と M1 への移行条件](docs/adr/0001-m0.md) を決定した。Web UI と常駐サービスは未実装。
 
+**M1 の Run は [Kubernetes Agent Sandbox](poc/sandbox/) で実行する。** 1 Run に 1 つの Sandbox と一時領域を割り当てる。必要な CRD、Controller、実行条件が揃わないときは開始せず、Job への自動切り替えは行わない。[採用理由と他の選択肢](docs/adr/0002-execution.md#実行基盤の比較) を参照。
+
 ## 最初の動作確認
 
 WSL2 の Ubuntu 24.04.4、Node.js 24.11.1、npm 11.6.2、Git 2.43.0 で確認した。オフラインテストには Bash、jq、flock、Python 3.10 以上、ループバック接続も必要。Node.js は Linux 版を使用する。nvm を使う場合はルートで `nvm use` を実行する。
@@ -65,8 +67,8 @@ flowchart TB
         API["Hono API"] --> Task["Task / Run"]
         Task --> DB[("PostgreSQL · 状態、イベント、監査")]
         Task --> Auth["本人・所有者・権限の照合"]
-        Task --> Profile["管理側で実行環境を選択 · RuntimeClass は任意"]
-        Profile --> Controller["Sandbox Controller · 制限した ServiceAccount"]
+        Task --> Profile["管理側で実行条件を確認 · RuntimeClass は任意"]
+        Profile --> Controller["Agent Sandbox Controller · 制限した ServiceAccount"]
         Task --> Adapter["ハーネス接続 · モデルの認証"]
         Task --> Skills["固定した版の Skills"]
         Check["差分検査と内部保存"] -->|"保存直前の再認可"| Auth

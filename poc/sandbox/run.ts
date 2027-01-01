@@ -1,4 +1,5 @@
 import { controllerManifest, installController } from "./install.ts";
+import { deleteSandbox, ownedPod } from "./ownership.ts";
 import { checkCodex } from "../harness/codex-local.ts";
 import { checkKiroPod } from "../harness/kiro-pod.ts";
 import { startupProbe } from "../network/startup.ts";
@@ -40,13 +41,12 @@ function kubectl(args: string[], input?: string, captureError = false) {
 
 const k = (...args: string[]) => kubectl(["-n", namespace, ...args]);
 const create = (obj: object) => kubectl(["create", "-f", "-"], JSON.stringify(obj));
+const createSandbox = (obj: object) => kubectl(["create", "-f", "-", "-o", "jsonpath={.metadata.uid}"], JSON.stringify(obj));
 const inside = (pod: string, ...cmd: string[]) => k("exec", pod, "--", ...cmd);
 
-function ready(run: Run, started: number) {
+function ready(run: Run, sandboxUid: string, started: number) {
   k("wait", "--for=condition=Ready", "sandbox/" + run, "--timeout=120s");
-  const pods = JSON.parse(k("get", "pods", "-l", "run=" + run, "-o", "json")).items;
-  assert.equal(pods.length, 1);
-  const { metadata, spec, status } = pods[0];
+  const { metadata, spec, status } = ownedPod(run, sandboxUid, k("get", "pods", "-l", "run=" + run, "-o", "json"));
   assert.equal(spec.automountServiceAccountToken, false);
   assert.deepEqual(spec.volumes, [{ name: "work", emptyDir: { sizeLimit: "8Mi" } }]);
   assert.equal(spec.containers.length, 1);
@@ -74,22 +74,21 @@ function isolation(pod: string, run: Run, peer: string, allowed: string, blocked
   for (const ip of gvisor ? [peer, blocked, allowed] : [peer, blocked]) {
     // A failed kubectl exec or an HTTP error must not count as a denied TCP connection.
     const result = inside(pod, "sh", "-ec", 'if wget -T 3 -O - "$1" 2>&1; then exit 1; fi', "probe", "http://" + ip + ":8080/");
-    assert.match(result, gvisor ? /network (?:is )?unreachable|no route to host/i : /timed out|connection refused|no route to host/i);
+    assert.match(result, gvisor ? /network (?:is )?unreachable|no route to host/i : /timed out/i);
   }
   console.log({ run, allowed: gvisor ? "loopback only" : "allowed:8080",
     denied: gvisor ? ["peer:8080", "blocked:8080", "allowed:8080"] : ["peer:8080", "blocked:8080"] });
 }
 
-function cleanup(run: Run, pod: string, reason: "completed" | "cancelled" | "expired") {
+function cleanup(run: Run, uid: string, pod: string, reason: "completed" | "cancelled" | "expired") {
   if (reason === "completed") {
     inside(pod, "touch", "/work/finished");
     k("wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + pod, "--timeout=30s");
   }
   const start = Date.now();
-  if (reason !== "expired") k("delete", "sandbox", run, "--wait=false");
-  for (const resource of ["sandbox/" + run, "pod/" + pod]) {
-    k("wait", "--for=delete", resource, "--timeout=60s");
-  }
+  if (reason === "expired") k("wait", "--for=delete", "sandbox/" + run, "--timeout=60s");
+  else deleteSandbox(kubectl, run, uid);
+  k("wait", "--for=delete", "pod/" + pod, "--timeout=60s");
   assert.equal(k("get", "pod", "-l", "run=" + run, "-o", "name"), "");
   console.log({ run, reason, waitForDeletionMs: Date.now() - start });
 }
@@ -120,20 +119,22 @@ function probe() {
 
   const start = Date.now();
   const deadline = new Date(start + 300_000);
-  create(sandbox("run-a", deadline, gvisor));
-  create(sandbox("run-b", deadline, gvisor));
-  const a = ready("run-a", start);
-  const b = ready("run-b", start);
+  const uidA = createSandbox(sandbox("run-a", deadline, gvisor));
+  const uidB = createSandbox(sandbox("run-b", deadline, gvisor));
+  const a = ready("run-a", uidA, start);
+  const b = ready("run-b", uidB, start);
   isolation(a.name, "run-a", b.ip, allowed, blocked);
   isolation(b.name, "run-b", a.ip, allowed, blocked);
-  cleanup("run-a", a.name, "completed");
-  cleanup("run-b", b.name, "cancelled");
+  assert.equal(inside("allowed", "wget", "-qO-", "-T", "3", "http://" + blocked + ":8080/"), "blocked");
+  cleanup("run-a", uidA, a.name, "completed");
+  cleanup("run-b", uidB, b.name, "cancelled");
 
   const restart = Date.now();
-  create(sandbox("run-a", new Date(restart + 20_000), gvisor));
-  const next = ready("run-a", restart);
+  const nextUid = createSandbox(sandbox("run-a", new Date(restart + 20_000), gvisor));
+  assert.notEqual(nextUid, uidA);
+  const next = ready("run-a", nextUid, restart);
   assert.notEqual(next.uid, a.uid);
-  cleanup("run-a", next.name, "expired");
+  cleanup("run-a", nextUid, next.name, "expired");
   assert.equal(k("get", "sandboxes,pvc,services", "-o", "name"), "");
 }
 
@@ -146,15 +147,11 @@ async function probeHarnessPod() {
   control();
   exec("bash", [join(import.meta.dirname, "../network/install.sh"), cluster, "kiro", ip]);
   create({ ...networkPolicy, spec: { ...networkPolicy.spec, egress: [] } });
-  create(kiroSandbox(new Date(Date.now() + 600_000)));
+  const uid = createSandbox(kiroSandbox(new Date(Date.now() + 600_000)));
   try {
     k("wait", "--for=condition=Ready", "sandbox/run-a", "--timeout=180s");
-    const items = JSON.parse(k("get", "pods", "-l", "run=run-a", "-o", "json")).items;
-    assert.equal(items.length, 1);
-    const { metadata, spec, status } = items[0];
-    assert.match(metadata.name, /^run-[a-z0-9-]+$/);
+    const { metadata, spec } = ownedPod("run-a", uid, k("get", "pods", "-l", "run=run-a", "-o", "json"));
     assert.equal(spec.containers[0].image, kiroImage);
-    assert.equal(status.containerStatuses[0].restartCount, 0);
     const inPod = (args: string[], input?: string | number) => execFileSync("kubectl", [
       "--kubeconfig", kubeconfig, "--context", "kind-" + cluster, "-n", namespace,
       "exec", ...(input === undefined ? [] : ["-i"]), metadata.name, "--", ...args,
@@ -172,7 +169,7 @@ async function probeHarnessPod() {
     }
     control();
   } finally {
-    k("delete", "sandbox/run-a", "--cascade=foreground", "--wait", "--timeout=60s");
+    deleteSandbox(kubectl, "run-a", uid);
     assert.equal(k("get", "pods", "-l", "run=run-a", "-o", "name"), "");
     assert.equal(k("get", "sandboxes,pvc,services", "-o", "name"), "");
     console.log("Harness Sandbox reclaimed");

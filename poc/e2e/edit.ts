@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
+import { deleteSandbox, ownedPod } from "../sandbox/ownership.ts";
 import { controllerManifest, installController } from "../sandbox/install.ts";
 import { checkCodex } from "../harness/codex-local.ts";
 import { editSandbox, kiroImage, kiroSandbox, namespace, networkGuard, networkPolicy } from "../sandbox/resources.ts";
@@ -33,12 +34,13 @@ export async function edit(cluster: string, mode: string) {
   assert.ok(source === (mode === "fail-2" ? fixture + "// fail-1\n" : fixture), "Unexpected fixture");
   const log = readFileSync(join(process.env.HOME!, "log"), "utf8");
   assert.ok(/Z # fail 2$/m.test(log), "Expected two failing fixture tests");
-  kubectl(["create", "-f", "-"], JSON.stringify(codex
-    ? kiroSandbox(new Date(Date.now() + 600_000)) : editSandbox(new Date(Date.now() + 180_000))));
+  const uid = kubectl(["create", "-f", "-", "-o", "jsonpath={.metadata.uid}"], JSON.stringify(codex
+    ? kiroSandbox(new Date(Date.now() + 600_000)) : editSandbox(new Date(Date.now() + 180_000)))).trim();
   try {
     k("wait", "--for=condition=Ready", "sandbox/run-a", "--timeout=120s");
-    const pod = k("get", "pods", "-l", "run=run-a", "-o", "name");
-    assert.match(pod, /^pod\/[a-z0-9-]+$/);
+    const currentPod = (previous?: string) => ownedPod("run-a", uid, k("get", "pods", "-l", "run=run-a", "-o", "json"), previous);
+    const first = currentPod();
+    const pod = "pod/" + first.metadata.name;
     // Check actual egress independently of the CNI marker before sending source.
     const control = kubectl(["-n", "default", "get", "pod", "iris-blocked", "-o", "jsonpath={.status.podIP}"]);
     assert.match(control, /^10\.244\.\d+\.\d+$/);
@@ -68,11 +70,12 @@ export async function edit(cluster: string, mode: string) {
     } finally {
       channel.close();
     }
+    // The operator may have spent time approving the edit. Recheck before sending input.
+    const info = currentPod(first.metadata.uid);
+    assert.equal(info.metadata.name, first.metadata.name);
     if (codex) {
       assert.ok(acp);
-      const info = JSON.parse(k("get", pod, "-o", "json"));
       assert.equal(info.spec.containers[0].image, kiroImage);
-      assert.equal(info.status.containerStatuses[0].restartCount, 0);
       const execArgs = ["--kubeconfig", config, "--context", "kind-" + cluster, "-n", namespace, "exec"];
       const candidate = await checkCodex((args, input) =>
         execFileSync("kubectl", [...execArgs, ...(input === undefined ? [] : ["-i"]), pod, "--", ...args], {
@@ -108,7 +111,7 @@ export async function edit(cluster: string, mode: string) {
     if (replacement) console.log("Applied verified model edit inside Agent Sandbox");
     writeFileSync("add.js", candidate);
   } finally {
-    k("delete", "sandbox/run-a", "--cascade=foreground", "--wait", "--timeout=60s");
+    deleteSandbox(kubectl, "run-a", uid);
     assert.equal(k("get", "pods,sandboxes,pvc", "-o", "name"), "");
     console.log("Agent Sandbox reclaimed");
   }
