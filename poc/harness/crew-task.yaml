@@ -1,0 +1,8 @@
+agents:
+  fix:
+    force_approval: true
+    prompt: Fix the addition bug in add.js. Change only the subtraction operator to addition. Leave the tests unchanged.
+  verify:
+    depends_on: [fix]
+    force_approval: true
+    prompt: Run node --test add.test.js and report whether both tests pass. Do not edit any files.
