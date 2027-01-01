@@ -19,8 +19,8 @@ npm run poc:sandbox
 ## 検証内容
 
 - [Agent Sandbox v1.0.15 Core](https://github.com/kubernetes-sigs/agent-sandbox/releases/tag/v1.0.15) の `sandbox.yaml` を SHA-256 で照合する。CRD は `agents.x-k8s.io/v1beta1`。kind の Kubernetes v1.37.0 ノードと BusyBox 1.36.1-1 はダイジェストで固定した。ノード、コンテナランタイム、kindnet イメージ、RuntimeClass は実行結果に出力する。
-- Restricted を強制する Namespace に NetworkPolicy を先に適用し、2 つの Sandbox を起動する。非 root の UID 10001 が各 Pod 専用の `emptyDir` に同名のファイルを書き、両方が起動した後で内容を照合する。ホームにダミーの認証情報を置く。Pod 設定とマウントも検査する。
-- Run への Ingress を拒否し、Egress は同じ Namespace の `role=allowed` の TCP 8080 に限定する。Pod IP を直接使う。まず対照用 Pod 間で疎通を確認し、両 Run から許可先への接続成功と、他方の Run および許可外 Pod への接続失敗を確かめる。`kubectl exec` 自体の失敗では合格にしない。
+- Restricted を強制する Namespace で [CNI による初回通信の遮断](../network/) を検証する。続いて NetworkPolicy を適用し、2 つの Sandbox を起動する。非 root の UID 10001 が各 Pod 専用の `emptyDir` に同名のファイルを書き、両方が起動した後で内容を照合する。ホームにダミーの認証情報を置く。Pod 設定とマウントも検査する。
+- Run の readiness は Pod 内からループバックに接続し、本人の Run 名が返るか検査する。Run への Ingress を拒否し、Egress は同じ Namespace の `role=allowed` の TCP 8080 に限定する。Pod IP を直接使う。まず対照用 Pod 間で疎通を確認し、両 Run から許可先への接続成功と、他方の Run および許可外 Pod への接続失敗を確かめる。`kubectl exec` 自体の失敗では合格にしない。
 - A の完了を Pod の Succeeded で確認して削除する。B は稼働中に削除してキャンセルを模擬する。A を同名で再作成し、UID が変わり古い作業ファイルやホームが存在しないことを確認する。最後は [shutdownTime と shutdownPolicy](https://github.com/kubernetes-sigs/agent-sandbox/blob/v1.0.15/api/v1beta1/sandbox_types.go) による自動削除を待つ。手動削除時の待機時間と期限到達を含む待機時間は区別して出力する。
 
 ## 2027-01-01 の実測
@@ -29,11 +29,11 @@ WSL2 の Ubuntu 24.04.4 で Docker 29.5.3、kubectl 1.36.0、kind 0.33.0、Kuber
 
 | 検査 | 結果 |
 | --- | --- |
-| 2 Run 共通の開始から Ready 確認まで | A 1,795 ms、B 2,661 ms |
+| 2 Run 共通の開始から Ready 確認まで | A 1,883 ms、B 2,801 ms |
 | TCP 8080 の疎通 | A・B とも許可先へ接続成功。相手の Run と許可外 Pod への接続は両方とも失敗 |
-| 削除待ち | 正常終了した A は 1,572 ms、キャンセルした B は 3,693 ms |
-| 同名で A を再作成 | Ready まで 1,809 ms。UID が変わり、前の作業領域とホームは残っていなかった |
-| 期限切れによる自動削除 | 20 秒の期限到達までを含め、削除待ちは 21,243 ms |
+| 削除待ち | 正常終了した A は 1,535 ms、キャンセルした B は 3,713 ms |
+| 同名で A を再作成 | Ready まで 1,918 ms。UID が変わり、前の作業領域とホームは残っていなかった |
+| 期限切れによる自動削除 | 20 秒の期限到達までを含め、削除待ちは 22,010 ms |
 
 検証後に Run の Pod、Sandbox、PVC、Service が残っていないことを確認し、kind クラスタも削除した。
 

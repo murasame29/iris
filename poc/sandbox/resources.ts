@@ -20,6 +20,11 @@ export const networkPolicy = {
   },
 };
 
+// The CNI sets the alias only after it has installed the Pod's network rules.
+export function networkGuard(profile: "iris-test" | "iris-editor") {
+  return `test "$(cat /sys/class/net/eth0/ifalias)" = ${profile} || { echo "Missing ${profile} network guard" >&2; exit 1; }`;
+}
+
 // Start only on a fresh volume. Never serve the synthetic credential over HTTP.
 const script = `
 test ! -e /work/home
@@ -34,7 +39,12 @@ httpd -f -p 8080 -h /work/tree &
 until test -f /work/finished; do sleep 1; done
 `;
 
-function podSpec(name: string) {
+function podSpec(name: Run | "allowed" | "blocked") {
+  const isRun = name !== "allowed" && name !== "blocked";
+  const guard = networkGuard("iris-test");
+  const check = `${guard}
+body="$(wget -qO- -T 1 http://127.0.0.1:8080/)"
+test "$body" = "$1"`;
   return {
     automountServiceAccountToken: false, enableServiceLinks: false, restartPolicy: "Never",
     terminationGracePeriodSeconds: 2,
@@ -43,9 +53,11 @@ function podSpec(name: string) {
       seccompProfile: { type: "RuntimeDefault" },
     },
     containers: [{
-      name: "probe", image, command: ["sh", "-ec", script, "probe", name],
+      name: "probe", image, command: ["sh", "-ec", isRun ? guard + "\n" + script : script, "probe", name],
       env: [{ name: "HOME", value: "/work/home" }],
-      readinessProbe: { httpGet: { port: 8080, path: "/" }, periodSeconds: 1 },
+      readinessProbe: isRun
+        ? { exec: { command: ["sh", "-ec", check, "ready", name] }, periodSeconds: 1, timeoutSeconds: 2 }
+        : { httpGet: { port: 8080, path: "/" }, periodSeconds: 1 },
       securityContext: {
         allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
         capabilities: { drop: ["ALL"] },

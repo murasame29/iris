@@ -1,4 +1,5 @@
 import { controllerManifest, installController } from "./install.ts";
+import { startupProbe } from "../network/startup.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -69,13 +70,28 @@ function cleanup(run: Run, pod: string, reason: "completed" | "cancelled" | "exp
 function probe() {
   create({ apiVersion: "v1", kind: "Namespace", metadata: { name: namespace,
     labels: { "pod-security.kubernetes.io/enforce": "restricted" } } });
-  create(networkPolicy);
   create(target("allowed"));
   create(target("blocked"));
   k("wait", "--for=condition=Ready", "pod/allowed", "pod/blocked", "--timeout=120s");
   const allowed = k("get", "pod", "allowed", "-o", "jsonpath={.status.podIP}");
   const blocked = k("get", "pod", "blocked", "-o", "jsonpath={.status.podIP}");
   assert.equal(inside("allowed", "wget", "-qO-", "-T", "3", "http://" + blocked + ":8080/"), "blocked");
+
+  exec("bash", [join(import.meta.dirname, "../network/install.sh"), cluster, "test", allowed]);
+  // No NetworkPolicy here: independently test the very first connection.
+  assert.equal(k("get", "networkpolicy", "-o", "name"), "");
+  assert.match(allowed, /^10\.244\.0\.\d+$/);
+  assert.match(blocked, /^10\.244\.0\.\d+$/);
+  assert.notEqual(allowed, blocked);
+  const probes = [0, 1, 2].map(i => startupProbe(i, allowed, blocked));
+  for (const pod of probes) create(pod);
+  for (const { metadata: { name } } of probes) {
+    k("wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + name, "--timeout=40s");
+    assert.equal(k("logs", name), "first=blocked allowed=ok");
+    k("delete", "pod", name, "--wait=true");
+  }
+  console.log({ startup: "first connection blocked", pods: probes.length, networkPolicy: false });
+  create(networkPolicy);
 
   const start = Date.now();
   const deadline = new Date(start + 300_000);

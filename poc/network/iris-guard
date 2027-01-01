@@ -1,0 +1,66 @@
+#!/bin/bash
+# Last plugin in a disposable kind node's CNI 0.3.1 chain.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+fail() { echo '{"cniVersion":"0.3.1","code":100,"msg":"Iris startup isolation failed"}'; exit 1; }
+trap fail ERR
+
+case "${CNI_COMMAND:-}" in
+  VERSION) echo '{"cniVersion":"0.3.1","supportedVersions":["0.3.1"]}'; exit 0 ;;
+  DEL) exit 0 ;; # All rules are local to the deleted network namespace.
+  ADD) ;;
+  *) fail ;;
+esac
+config=$(cat)
+result=$(jq -ce '.prevResult | select(.cniVersion == "0.3.1")' <<<"$config")
+mode=$(jq -er '.irisMode' <<<"$config")
+ip=$(jq -er '.irisAddress' <<<"$config")
+[[ $mode = ci || $mode = test ]] || fail
+[[ $ip =~ ^10\.244\.0\.([1-9][0-9]{0,2})$ && ${BASH_REMATCH[1]} -le 254 ]] || fail
+namespace= name=
+IFS=';' read -ra params <<<"${CNI_ARGS:-}"
+for pair in "${params[@]}"; do
+  case "$pair" in
+    K8S_POD_NAMESPACE=*) [[ -z $namespace ]] || fail; namespace=${pair#*=} ;;
+    K8S_POD_NAME=*) [[ -z $name ]] || fail; name=${pair#*=} ;;
+  esac
+done
+[[ -n $namespace && -n $name ]] || fail
+permit=
+case "$namespace/$name" in
+  default/iris-runner-*)
+    [[ $mode = ci ]] || fail
+    profile=iris-runner
+    permit="ip daddr $ip tcp dport 3000 accept" ;;
+  iris-m0/run-*)
+    if [[ $mode = test ]]; then
+      profile=iris-test
+      permit="ip daddr $ip tcp dport 8080 accept"
+    else
+      profile=iris-editor
+    fi ;;
+  *) echo "$result"; exit 0 ;;
+esac
+
+# Only the runtime's private Pod network namespace. Never modify node rules.
+[[ ${CNI_IFNAME:-} = eth0 && ${CNI_NETNS:-} =~ ^/(var/)?run/netns/cni-[a-f0-9-]+$ ]] || fail
+[[ -e $CNI_NETNS && ! -L $CNI_NETNS && ! $CNI_NETNS -ef /proc/self/ns/net ]] || fail
+ns=(nsenter "--net=$CNI_NETNS" --)
+"${ns[@]}" nft -f - <<RULES
+table inet iris {
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iifname "lo" accept
+    ct state established accept
+  }
+  chain output {
+    type filter hook output priority filter; policy drop;
+    oifname "lo" accept
+    $permit
+  }
+}
+RULES
+# Set only after the kernel accepted the entire transaction. The workload
+# has no NET_ADMIN and refuses to start without its expected marker.
+"${ns[@]}" ip link set dev eth0 alias "$profile"
+echo "$result"

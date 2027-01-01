@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { networkPolicy, sandbox, target, type Run } from "./resources.ts";
+import { networkGuard, networkPolicy, sandbox, target, type Run } from "./resources.ts";
 
 const deadline = new Date("2030-01-01T00:05:00Z");
 
@@ -44,6 +44,32 @@ test("all fixtures use one bounded emptyDir and a restricted non-root process", 
       allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] },
     });
     assert.doesNotMatch(JSON.stringify(spec), /"secret|"hostPath"|"envFrom"|"privileged"/);
+  }
+});
+
+test("Runs require their CNI profile and an exact loopback response, controls keep HTTP readiness", () => {
+  for (const name of ["allowed", "blocked"] as const) {
+    const control = target(name).spec.containers[0];
+    assert.deepEqual(control.readinessProbe.httpGet, { port: 8080, path: "/" });
+    assert.doesNotMatch(control.command[2], /ifalias/);
+  }
+  for (const run of ["run-a", "run-b"] as const) {
+    const container = sandbox(run, deadline).spec.podTemplate.spec.containers[0];
+    assert.ok(container.command[2].startsWith(networkGuard("iris-test")));
+    const probe = container.readinessProbe.exec;
+    assert.ok(probe);
+    const [shell, flags, script, ...args] = probe.command;
+    // Exercise the actual readiness shell with fixed inputs and no network access.
+    const stubs = `
+      cat() { test "$1" = /sys/class/net/eth0/ifalias && echo "$ALIAS"; }
+      wget() { case "$*" in *http://127.0.0.1:8080/) echo "$BODY" ;; *) return 1 ;; esac; }
+    `;
+    const ready = (alias: string, body: string) => spawnSync("/bin/" + shell, [flags, stubs + script, ...args],
+      { env: { PATH: "", ALIAS: alias, BODY: body } }).status === 0;
+    assert.ok(ready("iris-test", run));
+    assert.ok(!ready("", run));
+    assert.ok(!ready("iris-editor", run));
+    assert.ok(!ready("iris-test", run === "run-a" ? "run-b" : "run-a"));
   }
 });
 
