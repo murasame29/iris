@@ -2,7 +2,7 @@
 
 [ADR 0001 の状態管理](../../docs/adr/0001-m0.md) のうち、外部処理を始める前の試行の確保を PostgreSQL で行う。アプリは専用スキーマを使う `pg.Pool` を [taskStore(pool)](store.ts) に渡す。
 
-新規 DB には [001_tasks.sql](001_tasks.sql)、[002_run_requests.sql](002_run_requests.sql)、[003_draft_approvals.sql](003_draft_approvals.sql) の順に一度ずつ適用する。既存の DB はアプリ更新前に未適用のものだけを順に適用する。既存の Run はハーネス・指示ともに未指定のまま残る。
+新規 DB には [001_tasks.sql](001_tasks.sql)、[002_run_requests.sql](002_run_requests.sql)、[003_draft_approvals.sql](003_draft_approvals.sql)、[004_reviews.sql](004_reviews.sql) の順に一度ずつ適用する。既存の DB はアプリ更新前に未適用のものだけを順に適用する。既存の Run はハーネス・指示ともに未指定のまま残る。
 
 `ownerId` は認証済みの本人 ID を使う。呼び出し元で本人のリポジトリ権限も確認する。Task と Run の ID はそれぞれ全所有者で一意とし、管理側で発行する。ID は英数字で始まる英数字・`.`・`_`・`-` の 1〜128 文字、SHA は小文字の 40 桁の 16 進数。
 

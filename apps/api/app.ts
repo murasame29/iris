@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { runEvents } from "./events.ts";
+import { isReview, type Review } from "../../packages/internal-git/review.ts";
 import { isHarnessId, isHarnessRequest, type HarnessId, type HarnessRequest } from "../../packages/harness/index.ts";
 import type { taskStore, TaskRef, RunRef } from "../../packages/tasks/store.ts";
 
@@ -12,6 +13,7 @@ export type Options = {
   ownerId: string;
   enabledHarnesses?: readonly HarnessId[];
   store: Store;
+  review?(ref: RunRef): Promise<Review | undefined>;
   authenticate(request: Request): Promise<string | undefined>;
   authorize(check: Check): Promise<boolean>;
 };
@@ -50,8 +52,9 @@ async function body(request: Request, keys: string[], extra?: string[]): Promise
   }
 }
 
-export function createApp({ ownerId, store, authenticate, authorize, enabledHarnesses = [] }: Options) {
+export function createApp({ ownerId, store, authenticate, authorize, review, enabledHarnesses = [] }: Options) {
   if (!id(ownerId) || typeof authenticate !== "function" || typeof authorize !== "function"
+      || (review !== undefined && typeof review !== "function")
       || !Array.isArray(enabledHarnesses) || !enabledHarnesses.every(isHarnessId)) {
     throw new Error("Invalid API configuration");
   }
@@ -152,6 +155,41 @@ export function createApp({ ownerId, store, authenticate, authorize, enabledHarn
     if (!await mayRead(ref)) return c.json({ error: "forbidden" }, 403);
     const run = await snapshot(ref);
     return run ? c.json(run) : c.notFound();
+  });
+
+  app.get("/tasks/:taskId/runs/:runId/review", async c => {
+    if (c.req.method !== "GET") return c.body(null, 405);
+    const { taskId, runId } = c.req.param();
+    if (!id(taskId) || !id(runId)) return c.json({ error: "invalid" }, 400);
+    if (!review) return c.notFound();
+    const ref = Object.freeze({ ownerId, taskId, runId });
+    const { signal } = c.req.raw;
+    if (signal.aborted || !await mayRead(ref)) return c.json({ error: "forbidden" }, 403);
+    const first = await snapshot(ref);
+    if (first?.state !== "succeeded" || !first.attempt || !first.sha || first.sha === first.baseSha
+        || /^0+$/.test(first.baseSha) || /^0+$/.test(first.sha) || signal.aborted) return c.notFound();
+
+    const record = await review(ref);
+    if (signal.aborted) return c.json({ error: "forbidden" }, 403);
+    if (!isReview(record) || record.ownerId !== ownerId || record.taskId !== taskId || record.runId !== runId
+        || record.attempt !== first.attempt || record.baseSha !== first.baseSha || record.sha !== first.sha) {
+      return c.notFound();
+    }
+    // Capture only the validated public fields before the next asynchronous lookup.
+    const { baseSha, sha, attempt, patch, ci } = record;
+    const data = { taskId, runId, baseSha, sha, attempt, patch, ci: {
+      sha: ci.sha, runId: ci.runId, jobId: ci.jobId, workflowSha: ci.workflowSha,
+      tests: ci.tests, passed: ci.passed, exit: ci.exit, conclusion: ci.conclusion,
+    } };
+    const now = await snapshot(ref);
+    if (now?.state !== "succeeded" || now.attempt !== attempt || now.baseSha !== baseSha || now.sha !== sha) {
+      return c.notFound();
+    }
+    const actor = await authenticate(c.req.raw);
+    if (!actor) return c.json({ error: "unauthenticated" }, 401);
+    if (actor !== ownerId || signal.aborted) return c.json({ error: "forbidden" }, 403);
+    if (!await mayRead(ref) || signal.aborted) return c.json({ error: "forbidden" }, 403);
+    return c.json(data);
   });
 
   app.post("/tasks/:taskId/runs/:runId/cancel", async c => {

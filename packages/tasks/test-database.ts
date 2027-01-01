@@ -26,6 +26,7 @@ export async function withTestDatabase<T>(
       await seedLegacy?.(setup);
       await setup.query(await readFile(new URL("./002_run_requests.sql", import.meta.url), "utf8"));
       await setup.query(await readFile(new URL("./003_draft_approvals.sql", import.meta.url), "utf8"));
+      await setup.query(await readFile(new URL("./004_reviews.sql", import.meta.url), "utf8"));
       return await test(setup, connect);
     } finally {
       await setup.query("DROP SCHEMA " + schema + " CASCADE");

@@ -4,7 +4,7 @@ import type { Pool } from "pg";
 import { createApp } from "../../apps/api/app.ts";
 import { repair } from "../../apps/controller/repair.ts";
 import { createHarnesses, harnessIds, isHarnessRequest, type Driver } from "../../packages/harness/index.ts";
-import type { Current } from "../../packages/internal-git/draft.ts";
+import { reviewStore, type Review } from "../../packages/internal-git/review.ts";
 import { persistentApprovals } from "../../packages/internal-git/persistent.ts";
 import { createWorkspace } from "../../packages/internal-git/workspace.ts";
 import { taskStore } from "../../packages/tasks/store.ts";
@@ -20,14 +20,15 @@ type Work = { id: string; taskId: string; stop: AbortController; done: Promise<v
 
 export function createSession(pool: Pool, check = checkFixture) {
   const store = taskStore(pool);
+  const evidence = reviewStore(pool);
   const runs: ReviewRun[] = [];
-  const reviews = new Map<string, { workspace: Workspace; ci: Current["ci"] }>();
+  const reviews = new Map<string, { workspace: Workspace; ci: Review["ci"] }>();
   let active: Work | undefined;
   let closed = false;
 
   // This Hono instance is private to the local fixture session. It has no listener.
   const app = createApp({
-    ownerId, store, enabledHarnesses: harnessIds,
+    ownerId, store, enabledHarnesses: harnessIds, review: evidence.read,
     async authenticate() { return ownerId; },
     async authorize(c) {
       return c.ownerId === ownerId && c.taskId === active?.taskId
@@ -45,11 +46,12 @@ export function createSession(pool: Pool, check = checkFixture) {
   const approvals = persistentApprovals(pool, {
     async current(draft) {
       const run = await store.getRun(draft);
+      const saved = await evidence.read(draft);
       const review = reviews.get(draft.runId);
-      if (!run || !review || !eligible(draft.taskId, draft.runId)) return;
+      if (!run || !saved || !review || !eligible(draft.taskId, draft.runId)) return;
       const { baseSha, headSha, patch } = review.workspace.review(draft.sha);
-      if (patch !== latest(draft.taskId)?.patch) return;
-      return { run, headSha, target: { ...target, baseSha }, ci: review.ci };
+      if (patch !== latest(draft.taskId)?.patch || patch !== saved.patch) return;
+      return { run, headSha, target: { ...target, baseSha }, ci: saved.ci };
     },
     async canWrite(draft) {
       return draft.ownerId === ownerId && eligible(draft.taskId, draft.runId);
@@ -138,10 +140,19 @@ export function createSession(pool: Pool, check = checkFixture) {
       const last = run.checks.at(-1);
       if (result === "succeeded" && last?.success && last.sha === head && !closed) {
         const review = workspace.review(head);
-        reviews.set(run.id, { workspace, ci: {
+        const ci: Review["ci"] = {
           sha: head, runId: last.runId, jobId: randomUUID(), workflowSha, conclusion: "success",
           exit: 0, tests: last.tests, passed: last.passed,
-        } });
+        };
+        if (!await evidence.record({ ...ref, attempt: last.attempt, baseSha: review.baseSha, sha: head,
+          patch: review.patch, ci })) throw Error();
+        // Only publish the review after it survives the API's owner and revision checks.
+        const response = await app.request("/tasks/" + run.taskId + "/runs/" + run.id + "/review");
+        if (!response.ok) throw Error();
+        const verified = await response.json() as Omit<Review, "ownerId">;
+        if (closed || verified.patch !== review.patch || verified.sha !== head || verified.ci.runId !== last.runId
+            || verified.ci.jobId !== ci.jobId || verified.ci.workflowSha !== workflowSha) throw Error();
+        reviews.set(run.id, { workspace, ci });
         Object.assign(run, review, { state: "succeeded" });
       } else if (result === "cleanup_failed") {
         run.state = "failed";

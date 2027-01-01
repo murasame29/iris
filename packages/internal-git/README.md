@@ -2,6 +2,12 @@
 
 [ADR 0001 §5](../../docs/adr/0001-m0.md) に沿って、[内部 Git の差分](workspace.md) と CI の結果を確認した本人の承認を 1 回だけ使う。承認の消費自体は Push や PR 作成を行わない。[提出処理](submission.md) では別途、書き込みの結果と上流の状態を照合する。
 
+## 差分と CI の保存
+
+[004_reviews.sql](../tasks/004_reviews.sql) まで適用すると、管理側は [reviewStore(pool)](review.ts) を使える。成功した試行の Git オブジェクトから生成した差分と同じ SHA の CI 記録を `record` に渡す。保存は Run ごとに 1 回。全件成功したテストの件数、実行・ジョブ ID、ワークフロー SHA と最大 256 KiB のテキスト差分を残す。生ログや指示は複製しない。入力の形式検査だけでは差分とコミットの対応は確認できないため、管理側で [Git の照合](workspace.md) を済ませる。
+
+`read({ ownerId, taskId, runId })` は 3 つの ID が一致するときだけ記録を返す。作業ディレクトリを破棄しても復元できる。[API](../../apps/api/#成功した修正の差分と-ci) は配信前に本人の権限を再確認する。差分にはリポジトリの内容が含まれるため、DB も非公開の管理領域に置く。
+
 ## 管理側の操作
 
 [PostgreSQL 版](persistent.ts) は [Task と Run](../tasks/) と同じ専用スキーマに `001_tasks.sql`、`002_run_requests.sql`、[003_draft_approvals.sql](../tasks/003_draft_approvals.sql) を順に適用して使う。

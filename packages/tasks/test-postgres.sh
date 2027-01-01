@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 if [[ $# == 1 && $1 == test ]]; then
-  command=(node --test --test-isolation=none packages/tasks/*.test.ts apps/controller/repair.test.ts poc/web/session.test.ts packages/internal-git/persistent.test.ts)
+  command=(node --test --test-isolation=none packages/tasks/*.test.ts apps/controller/repair.test.ts poc/web/session.test.ts packages/internal-git/persistent.test.ts packages/internal-git/review.test.ts)
 elif [[ $# == 1 && $1 == browser ]]; then
   command=(node poc/web/browser.ts)
 elif [[ $# == 1 && $1 == web ]]; then
