@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 if [[ $# == 1 && $1 == test ]]; then
-  command=(node --test --test-isolation=none packages/tasks/*.test.ts)
+  command=(node --test --test-isolation=none packages/tasks/*.test.ts apps/controller/repair.test.ts)
 elif [[ $# == 3 && $1 == managed && $2 == --context && -n $3 ]]; then
   command=(node poc/e2e/managed.ts --context "$3")
 else

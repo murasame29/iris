@@ -1,21 +1,24 @@
 import type { Attempt, taskStore } from "../../packages/tasks/store.ts";
 
+type Step = boolean | "retry";
+
 export type Adapter = {
   // Provision only. Even after abort, return the created UID or roll back before rejecting.
   create(attempt: Attempt, deadline: number, signal: AbortSignal): Promise<string>;
-  execute(attempt: Attempt, uid: string, signal: AbortSignal): Promise<boolean>;
+  execute(attempt: Attempt, uid: string, signal: AbortSignal): Promise<Step>;
   // Delete with a UID precondition and confirm removal. Never fall back to the name.
   remove(attempt: Attempt, uid: string): Promise<void>;
 };
 
 export type Options = {
-  store: Pick<ReturnType<typeof taskStore>, "claim" | "getRun" | "finish" | "cancelAttempt">;
+  store: Pick<ReturnType<typeof taskStore>, "claim" | "getRun" | "finish" | "cancelAttempt">
+    & Partial<Pick<ReturnType<typeof taskStore>, "retry">>;
   authorize(attempt: Attempt, signal: AbortSignal): Promise<boolean>;
   sandbox: Adapter;
   deadline: number; // Unix milliseconds
   signal: AbortSignal;
 };
-export type Result = "not_claimed" | "cancelled" | "failed" | "cleanup_failed" | "succeeded";
+export type Result = "not_claimed" | "retryable" | "cancelled" | "failed" | "cleanup_failed" | "succeeded";
 
 export async function execute(input: Attempt, options: Options): Promise<Result> {
   const { store, sandbox, authorize, deadline } = options;
@@ -29,13 +32,13 @@ export async function execute(input: Attempt, options: Options): Promise<Result>
   const stopped = () => signal.aborted || Date.now() >= deadline;
 
   // A hung worker must not delay deletion once its UID is known.
-  async function interruptible(work: () => Promise<boolean>, until = signal) {
+  async function interruptible<T>(work: () => Promise<T>, until = signal): Promise<T | false> {
     if (stopped() || until.aborted) return false;
-    const ended = Promise.withResolvers<boolean>();
+    const ended = Promise.withResolvers<false>();
     const abort = () => ended.resolve(false);
     until.addEventListener("abort", abort, { once: true });
     try {
-      return await Promise.race([ended.promise, work()]) === true;
+      return await Promise.race([ended.promise, work()]);
     } finally {
       until.removeEventListener("abort", abort);
     }
@@ -55,7 +58,7 @@ export async function execute(input: Attempt, options: Options): Promise<Result>
     const until = AbortSignal.any([parent, limit.signal]);
     const timeout = setTimeout(() => limit.abort(), 5000);
     try {
-      return await interruptible(() => check(until), until) && !until.aborted;
+      return await interruptible(() => check(until), until) === true && !until.aborted;
     } catch {
       return false;
     } finally {
@@ -93,7 +96,7 @@ export async function execute(input: Attempt, options: Options): Promise<Result>
     if (!await permitted() || stopped()) return await cancel();
 
     let uid: string | undefined;
-    let passed = false;
+    let result: Step = false;
     let cleanupFailed = false;
     const stopPolling = watch(1000, current);
     const stopChecking = watch(5000, access);
@@ -107,10 +110,10 @@ export async function execute(input: Attempt, options: Options): Promise<Result>
         stop.abort();
       } else {
         const created = uid;
-        passed = await interruptible(() => sandbox.execute(run, created, signal));
+        result = await interruptible(() => sandbox.execute(run, created, signal));
       }
     } catch {
-      passed = false;
+      result = false;
     } finally {
       stopPolling();
       stopChecking();
@@ -123,8 +126,11 @@ export async function execute(input: Attempt, options: Options): Promise<Result>
       await store.finish(run, "failed").catch(() => false);
       return "cleanup_failed";
     }
-    if ((passed && !await permitted()) || stopped()) return await cancel();
-    if (!passed) {
+    if ((result && !await permitted()) || stopped()) return await cancel();
+    if (result === "retry" && attempt < 2 && store.retry) {
+      return await store.retry(run) === true ? "retryable" : "failed";
+    }
+    if (result !== true) {
       await store.finish(run, "failed");
       return "failed";
     }
