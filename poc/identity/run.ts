@@ -1,20 +1,13 @@
 import assert from "node:assert/strict";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fixture, github, type Read } from "./github.ts";
+import { fixture, githubFromEnv, type Read } from "./github.ts";
 import { task } from "./task.ts";
 
 const live = process.argv[2] === "--github";
 assert.deepEqual(process.argv.slice(2), live ? ["--github"] : [], "usage: node poc/identity/run.ts [--github]");
 let revoked = false;
-const env = process.env;
-const read: Read = live ? github({
-  repo: env.IRIS_TEST_REPO ?? "", ref: env.IRIS_TEST_SHA ?? "",
-  users: {
-    A: { id: env.IRIS_ID_A ?? "", token: env.IRIS_TOKEN_A ?? "" },
-    B: { id: env.IRIS_ID_B ?? "", token: env.IRIS_TOKEN_B ?? "" },
-  },
-}) : async actor => actor === "A" && !revoked
+const read: Read = live ? githubFromEnv() : async actor => actor === "A" && !revoked
   ? { ok: true, file: fixture } : { ok: false, reason: "no_access" };
 
 console.log(live ? "GitHub App • private test repository" : "Offline • simulated identities");

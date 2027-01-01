@@ -61,3 +61,14 @@ function failure(status: number, resource: boolean): ReadResult {
   if (resource && status === 404) return { ok: false, reason: "no_access" };
   return { ok: false, reason: "unavailable" };
 }
+
+export function githubFromEnv(): Read {
+  const env = process.env;
+  return github({
+    repo: env.IRIS_TEST_REPO ?? "", ref: env.IRIS_TEST_SHA ?? "",
+    users: {
+      A: { id: env.IRIS_ID_A ?? "", token: env.IRIS_TOKEN_A ?? "" },
+      B: { id: env.IRIS_ID_B ?? "", token: env.IRIS_TOKEN_B ?? "" },
+    },
+  });
+}

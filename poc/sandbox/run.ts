@@ -1,10 +1,11 @@
+import { controllerManifest, installController } from "./install.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { namespace, networkPolicy, nodeImage, release, releaseSha256, sandbox, target, type Run } from "./resources.ts";
+import { namespace, networkPolicy, nodeImage, release, sandbox, target, type Run } from "./resources.ts";
 
 assert.deepEqual(process.argv.slice(2), ["--kind"], "usage: node poc/sandbox/run.ts --kind");
 const cluster = "iris-m0-" + randomBytes(6).toString("hex");
@@ -99,17 +100,13 @@ let started = false;
 try {
   const version = exec("kind", ["version"]).trim();
   assert.match(version, /\bv0\.33\.0\b/);
-  const manifest = exec("curl", ["-q", "-fsSL", "--max-time", "60", "--proto", "=https",
-    "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/" + release + "/sandbox.yaml"]);
-  assert.equal(createHash("sha256").update(manifest).digest("hex"), releaseSha256);
+  const manifest = controllerManifest();
   console.log({ cluster, version, release });
   exec("kind", ["create", "cluster", "--name", cluster, "--image", nodeImage, "--kubeconfig", kubeconfig, "--wait", "120s"]);
   started = true;
   console.log(kubectl(["get", "nodes", "-o", "wide"]));
   console.log(kubectl(["-n", "kube-system", "get", "ds", "kindnet", "-o", "jsonpath={.spec.template.spec.containers[*].image}"]));
-  kubectl(["apply", "--server-side", "-f", "-"], manifest);
-  kubectl(["wait", "crd/sandboxes.agents.x-k8s.io", "--for=condition=Established", "--timeout=60s"]);
-  kubectl(["-n", "agent-sandbox-system", "rollout", "status", "deployment/agent-sandbox-controller", "--timeout=150s"]);
+  installController(kubectl, manifest);
   probe();
 } catch (error) {
   if (started) {
