@@ -23,7 +23,7 @@ export function parseFreeUsage(text: string): { used: number; total: number } {
 }
 
 // A snapshot of the CLI estimate. It cannot reserve credits or limit the cost of a later turn.
-export function freeUsage(): { used: number; total: number } {
+export function freeUsage(until = Infinity): { used: number; total: number } {
   let root: string | undefined;
   try {
     root = mkdtempSync("/tmp/iris-kiro-usage-");
@@ -40,7 +40,7 @@ export function freeUsage(): { used: number; total: number } {
       XDG_DATA_HOME: process.env.XDG_DATA_HOME || join(homedir(), ".local/share"),
       AWS_EC2_METADATA_DISABLED: "true", NO_COLOR: "1", NO_BROWSER: "1", DO_NOT_TRACK: "1",
     };
-    const deadline = performance.now() + 45_000;
+    const deadline = performance.now() + Math.min(45_000, until - Date.now());
     let budget = limit;
     function run(args: string[]) {
       const timeout = Math.floor(deadline - performance.now());

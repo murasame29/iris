@@ -19,6 +19,25 @@ Kiro CLI の `auth-required` は未認証の事前検証で予想されるため
 
 Crew は新規設定で `hooks.auto_approve_tools` を直接 `config set` すると Unknown key になった。設定ファイルで空配列を読み戻せても、組み込みの承認規則や非対話実行時の拒否動作は別途確認が必要。
 
+## 通し検証と共通の実行判定
+
+[通し検証](../e2e/run.ts) はモデル指定がない限り固定の修正だけを実行する。モデルを選んだ場合は [共通の dispatch](../../packages/harness/index.ts) に [固定課題用のドライバー](fixture-driver.ts) を 1 つだけ登録する。編集側が Sandbox 作成時の UID、実際の HEAD、期限を管理側に伝える。直前の失敗 CI と SHA が異なる場合や、UID の形式が不正な場合は開始しない。本人の閲覧権限を再照会し、演算子 1 文字だけを変えた完全一致の候補を受理する。編集側でも適用前に Pod の所有者と UID を照合する。内部 Push と差分返却の前にも管理側で再認可する。
+
+| 明示指定 | 動作と上限 |
+| --- | --- |
+| `--codex-local` | [編集プロセス](../e2e/edit.ts) で Sandbox 内の Codex ACP と固定のローカル推論を 1 回使う |
+| `--kiro-included-credits` | 管理側の Kiro CLI が KIRO FREE の通常枠の残り 1 以上を確認し、修正を 1 回依頼する |
+| `--crew-included-credits` | 管理側の Crew が同一アカウントの KIRO FREE 通常枠の残り 20 以上、超過と金額 0 を確認し、KAS で修正とレビューを各 1 回行う |
+| `--crew-local` | ローカル推論 1 回の候補を通信禁止の Crew TaskRunner で検査する |
+
+通常枠を使う 2 経路では、プログラムからの呼び出しにも経路別の明示許可が必要。追加課金が無効な場合だけ有効にする。残量照会は上限を保証せず、送信後の中止でも消費され得る。再送や別経路への切り替えは行わない。
+
+実行期限、停止要求、実行中の SIGINT・SIGTERM で遅延応答を拒否する。ローカル推論の fetch に停止を伝え、Codex は kubectl を終了して Sandbox を UID 指定で回収する。Kiro CLI は ACP に中止を通知できる場合も応答を待たず専用プロセスグループを停止する。Crew は Python に終了を要求し、3 秒後も残る場合は同じグループを強制停止する。同期の事前検査中は停止の検知が遅れる場合がある。新しい接続での実機停止、別グループに移った子孫の終了、親の強制終了後の回収はこの単体試験では確認していない。
+
+```sh
+node --test --test-isolation=none poc/e2e/{run,transport}.test.ts poc/harness/{fixture-driver,codex-local,kiro,kiro-usage,crew-local,crew-live}.test.ts
+```
+
 ## Codex のローカル推論
 
 [専用 Sandbox での実測](codex-local.md) では、ACP v1 の修正案を照合して適用し、Pod 内と別の clone の両方で加算テストが 2 件とも通った。

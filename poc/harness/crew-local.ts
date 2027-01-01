@@ -1,23 +1,11 @@
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { crewProcess } from "./crew-process.ts";
 import { exactEdit, localInference, prompt } from "./codex-local.ts";
 
 // No Crew messages or control channel cross this pipe. Only the pinned add.js
 // answer enters the offline runner, which compares every byte again before use.
-export async function runWithSource(input: unknown) {
+export async function runWithSource(input: unknown, signal?: AbortSignal) {
   const candidate = exactEdit(input);
-  const bin = dirname(realpathSync(join(homedir(), ".local/bin/kirocrew")));
-  const child = spawn(join(bin, "python"),
-    ["-I", "-B", join(import.meta.dirname, "crew-exec.py"), process.execPath, "--source-stdin"],
-    { env: {}, stdio: ["pipe", "inherit", "inherit"], timeout: 50_000, killSignal: "SIGKILL" });
-  const closed = once(child, "close");
-  child.stdin.on("error", () => child.kill());
-  child.stdin.end(candidate);
-  const [status] = await closed;
-  if (status !== 0) throw Error("Crew fixture check failed");
+  await crewProcess({ source: candidate }, signal);
   return candidate;
 }
 

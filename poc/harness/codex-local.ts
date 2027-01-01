@@ -39,12 +39,16 @@ async function limited(response: Response) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-export async function localInference(input: unknown, send = fetch) {
+export async function localInference(input: unknown, send = fetch, parent?: AbortSignal) {
   assert.ok(input === prompt, "Only the pinned fixture prompt may leave the Pod");
-  const options = { redirect: "error" as const, signal: AbortSignal.timeout(60_000) };
+  const timeout = AbortSignal.timeout(60_000);
+  const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
+  signal.throwIfAborted();
+  const options = { redirect: "error" as const, signal };
   const tags = parse(await limited(await send(endpoint + "/api/tags", options)));
   const available = tags.models.filter((item: { name: string }) => item.name === model);
   assert.ok(available.length === 1 && available[0].digest === digest, "Pinned local Ollama model required");
+  signal.throwIfAborted();
   const raw = await limited(await send(endpoint + "/v1/responses", {
     ...options, method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ model, stream: true, input, temperature: 0, max_output_tokens: 90 }),
@@ -78,11 +82,17 @@ export async function localInference(input: unknown, send = fetch) {
 // The Pod sees a one-shot loopback provider. The host owns the Ollama endpoint
 // and forwards only a fixed prompt; no arbitrary URL, headers, tools or files.
 export async function checkCodex(inside: Inside, ip: string, start: (args: string[]) => ChildProcessWithoutNullStreams,
-  gitea?: { acp: string }, cancel = false) {
+  gitea?: { acp: string; signal?: AbortSignal; deadline?: number }, cancel = false) {
+  const active = () => {
+    gitea?.signal?.throwIfAborted();
+    if (gitea?.deadline !== undefined && Date.now() >= gitea.deadline) throw Error("Codex deadline expired");
+  };
+  active();
   assert.ok(!(gitea && cancel));
   if (gitea) checkEgress(inside, ip, 3000); // Repeat the control check for the E2E editor.
   checkEgress(inside, ip, gitea ? 3000 : 8080);
   await stageBinaries(inside, "codex", gitea?.acp);
+  active();
   const base = prepareWorkspace(inside);
   console.log({ ...base, adapter: "codex-acp 2.16.1", codex: "0.178.0", model });
   const script = readFileSync(new URL("./codex-worker.mjs", import.meta.url), "utf8");
@@ -96,11 +106,14 @@ export async function checkCodex(inside: Inside, ip: string, start: (args: strin
       elapsedMs: Math.round(performance.now() - started) });
     return;
   }
+  active();
   const worker = start(["node", "--input-type=module", "-e", script]);
   const closed = once(worker, "close");
   worker.stderr.resume();
   worker.stdin.on("error", () => worker.kill());
-  const timeout = setTimeout(() => worker.kill(), 110_000);
+  const stop = () => { worker.kill("SIGKILL"); };
+  gitea?.signal?.addEventListener("abort", stop, { once: true });
+  const timeout = setTimeout(stop, 110_000);
   let inference: Awaited<ReturnType<typeof localInference>> | undefined;
   let completed: { source: string; rejected: number } | undefined;
   try {
@@ -108,7 +121,9 @@ export async function checkCodex(inside: Inside, ip: string, start: (args: strin
       if (completed || line.length > 4096) throw Error("Unexpected adapter message");
       const record = parse(line);
       if (!inference && record.event === "infer") {
-        inference = await localInference(record.prompt);
+        active();
+        inference = await localInference(record.prompt, fetch, gitea?.signal);
+        active();
         worker.stdin.end(inference.response + "\n");
       } else if (inference && record.event === "completed" && Number.isSafeInteger(record.rejected) && record.rejected >= 0) {
         const source = exactEdit(record.answer);
@@ -118,6 +133,7 @@ export async function checkCodex(inside: Inside, ip: string, start: (args: strin
     }
     const [code] = await closed;
     assert.ok(code === 0 && completed && inference, "Local ACP did not complete, exit " + code);
+    active();
     writeSource(inside, completed.source);
     const result = verifyWorkspace(inside);
     assert.ok(result.sha === base.sha && result.passed === 2);
@@ -127,6 +143,7 @@ export async function checkCodex(inside: Inside, ip: string, start: (args: strin
     return completed.source;
   } finally {
     clearTimeout(timeout);
+    gitea?.signal?.removeEventListener("abort", stop);
     worker.stdin.destroy();
     if (worker.exitCode === null) worker.kill();
     await closed.catch(() => {});

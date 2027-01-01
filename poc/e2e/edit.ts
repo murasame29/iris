@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { deleteSandbox, ownedPod } from "../sandbox/ownership.ts";
 import { controllerManifest, installController } from "../sandbox/install.ts";
 import { checkCodex } from "../harness/codex-local.ts";
+import { dispatchFixture } from "../harness/fixture-driver.ts";
 import { editSandbox, kiroImage, kiroSandbox, namespace, networkGuard, networkPolicy } from "../sandbox/resources.ts";
 import { fixture } from "../identity/github.ts";
 
@@ -34,8 +35,12 @@ export async function edit(cluster: string, mode: string) {
   assert.ok(source === (mode === "fail-2" ? fixture + "// fail-1\n" : fixture), "Unexpected fixture");
   const log = readFileSync(join(process.env.HOME!, "log"), "utf8");
   assert.ok(/Z # fail 2$/m.test(log), "Expected two failing fixture tests");
+  const revision = () => execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000 }).trim();
+  const sha = revision();
+  assert.match(sha, /^[a-f0-9]{40}$/);
+  const shutdown = Date.now() + (codex ? 600_000 : 180_000);
   const uid = kubectl(["create", "-f", "-", "-o", "jsonpath={.metadata.uid}"], JSON.stringify(codex
-    ? kiroSandbox(new Date(Date.now() + 600_000)) : editSandbox(new Date(Date.now() + 180_000)))).trim();
+    ? kiroSandbox(new Date(shutdown)) : editSandbox(new Date(shutdown)))).trim();
   try {
     k("wait", "--for=condition=Ready", "sandbox/run-a", "--timeout=120s");
     const currentPod = (previous?: string) => ownedPod("run-a", uid, k("get", "pods", "-l", "run=run-a", "-o", "json"), previous);
@@ -51,10 +56,13 @@ export async function edit(cluster: string, mode: string) {
     }
     kubectl(["-n", "default", "wait", "--for=condition=Ready", "pod/iris-blocked", "--timeout=5s"]);
     console.log("Agent Sandbox ready", pod, mode);
+    // Leave room for the response, the final Pod check and UID-bound cleanup.
+    const deadline = Math.min(shutdown - 10_000, Date.now() + (codex ? 300_000 : 110_000));
+    assert.ok(deadline > Date.now());
     let replacement = "";
     const channel = createInterface({ input: process.stdin });
     try {
-      writeSync(3, "sandbox-ready\n");
+      writeSync(3, `sandbox-ready ${uid} ${sha} ${deadline}\n`);
       const decision = await channel.question("", { signal: AbortSignal.timeout(120_000) });
       if (mode === "cancel") {
         assert.equal(decision, "cancel");
@@ -71,18 +79,29 @@ export async function edit(cluster: string, mode: string) {
       channel.close();
     }
     // The operator may have spent time approving the edit. Recheck before sending input.
+    assert.ok(revision() === sha && Date.now() < deadline);
     const info = currentPod(first.metadata.uid);
     assert.equal(info.metadata.name, first.metadata.name);
     if (codex) {
       assert.ok(acp);
       assert.equal(info.spec.containers[0].image, kiroImage);
       const execArgs = ["--kubeconfig", config, "--context", "kind-" + cluster, "-n", namespace, "exec"];
-      const candidate = await checkCodex((args, input) =>
-        execFileSync("kubectl", [...execArgs, ...(input === undefined ? [] : ["-i"]), pod, "--", ...args], {
-          timeout: 120_000, maxBuffer: 256 * 1024, encoding: "utf8",
-          stdio: [typeof input === "number" ? input : "pipe", "pipe", "pipe"],
-          input: typeof input === "string" ? input : undefined,
-        }), control, args => spawn("kubectl", [...execArgs, "-i", pod, "--", ...args], { stdio: "pipe" }), { acp });
+      const current = async () => revision() === sha && currentPod(first.metadata.uid).metadata.name === first.metadata.name;
+      const candidate = await dispatchFixture({
+        harness: "codex-acp", billing: "offline",
+        async run({ signal }) {
+          return checkCodex((args, input) => {
+            signal.throwIfAborted();
+            assert.ok(Date.now() < deadline);
+            return execFileSync("kubectl", [...execArgs, ...(input === undefined ? [] : ["-i"]), pod, "--", ...args], {
+              timeout: Math.max(1, Math.min(120_000, deadline - Date.now())), maxBuffer: 256 * 1024, encoding: "utf8",
+              stdio: [typeof input === "number" ? input : "pipe", "pipe", "pipe"],
+              input: typeof input === "string" ? input : undefined,
+            });
+          }, control, args => spawn("kubectl", [...execArgs, "-i", pod, "--", ...args], { stdio: "pipe" }),
+          { acp, signal, deadline });
+        },
+      }, { sandboxUid: uid, sha, deadline }, current, AbortSignal.timeout(Math.max(1, deadline - Date.now())));
       assert.ok(candidate === source.replace("a - b", "a + b"));
       writeFileSync("add.js", candidate);
       return;

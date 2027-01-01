@@ -82,3 +82,12 @@ test("every prompt path checks the plan and refuses a low or unknown balance bef
   }
   assert.deepEqual(calls, Array.from({ length: 4 }, () => ["--version", "/usage"]).flat());
 });
+
+test("a stopped or expired dispatch cannot run a usage command or reach ACP", async t => {
+  const cli = t.mock.method(childProcess, "spawnSync", () => { throw Error("unexpected CLI"); });
+  for (const control of [
+    { signal: AbortSignal.abort(), deadline: Date.now() + 60_000 },
+    { signal: new AbortController().signal, deadline: Date.now() - 1 },
+  ]) assert.deepEqual(await probeKiro("once", undefined, control), { status: "cancelled", prompts: 0 });
+  assert.equal(cli.mock.callCount(), 0);
+});

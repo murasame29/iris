@@ -6,13 +6,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, type Read } from "../identity/github.ts";
 import { editSandbox, networkGuard } from "../sandbox/resources.ts";
-import { controller, expectedPatch, parseJob } from "./run.ts";
+import { controller, expectedPatch, kiroDriver, parseJob, runProbe } from "./run.ts";
 
 const read: Read = async () => ({ ok: true, file: fixture });
 const job = (attempt: number, success = false) => ({
   sha: String(attempt).repeat(40), runId: String(attempt + 1), jobId: String(attempt + 1),
   conclusion: success ? "success" : "failure", tests: 2, passed: success ? 2 : 0,
 });
+
+const uid = "3732c69e-384e-4c60-a555-3e9cf692cf5c";
+const frame = (index = 0) => `sandbox-ready ${uid} ${job(index).sha} ${Date.now() + 60_000}`;
 
 test("the isolated editor has a deadline, no credentials and no network server", () => {
   const deadline = new Date("2030-01-01T00:00:00Z");
@@ -47,7 +50,7 @@ test("a successful run restores only its tested SHA and revalidates disclosure",
   const run = controller("success", async actor => authorized ? read(actor) : { ok: false, reason: "no_access" });
   assert.equal(await run.next(job(0)), "fix");
   assert.equal(await run.next(job(0)), undefined);
-  assert.equal(await run.ready(), "proceed");
+  assert.equal(await run.ready(frame()), "proceed");
   assert.equal(await run.publish(), "publish");
   assert.equal(await run.next(job(1, true)), "restore");
   await assert.rejects(run.finish(), /Missing restored patch/);
@@ -72,28 +75,28 @@ test("a failed permission check prevents the edit even after a valid CI failure"
 test("a second failed edit and cancellation cannot yield an artifact", async () => {
   const run = controller("exhaust", read);
   assert.equal(await run.next(job(0)), "fail-1");
-  assert.equal(await run.ready(), "proceed");
+  assert.equal(await run.ready(frame()), "proceed");
   assert.equal(await run.publish(), "publish");
   assert.equal(await run.next(job(1)), "fail-2");
-  assert.equal(await run.ready(), "proceed");
+  assert.equal(await run.ready(frame(1)), "proceed");
   assert.equal(await run.publish(), "publish");
   assert.equal(await run.next(job(2)), "stop");
   assert.deepEqual(await run.finish(), { state: "failed", artifact: undefined });
   const cancelled = controller("cancel", read);
   assert.equal(await cancelled.next(job(0)), "cancel");
-  assert.equal(await cancelled.ready(), "cancel");
+  assert.equal(await cancelled.ready(frame()), "cancel");
   assert.deepEqual(await cancelled.finish(), { state: "cancelled", artifact: undefined });
 });
 
 test("neither the edit nor its publication can be skipped or repeated", async () => {
   const run = controller("success", read);
-  await assert.rejects(run.ready());
+  await assert.rejects(run.ready(frame()));
   await assert.rejects(run.publish());
   assert.equal(await run.next(job(0)), "fix");
   await assert.rejects(run.next(job(1, true)));
   await assert.rejects(run.publish());
-  assert.equal(await run.ready(), "proceed");
-  await assert.rejects(run.ready());
+  assert.equal(await run.ready(frame()), "proceed");
+  await assert.rejects(run.ready(frame()));
   await assert.rejects(run.next(job(1, true)));
   assert.equal(await run.publish(), "publish");
   await assert.rejects(run.publish());
@@ -108,11 +111,11 @@ test("revocation during the edit or CI blocks execution and restoration", async 
     let authorized = true;
     const run = controller("success", async actor => authorized ? read(actor) : { ok: false, reason: "no_access" });
     assert.equal(await run.next(job(0)), "fix");
-    if (when !== "pending") assert.equal(await run.ready(), "proceed");
+    if (when !== "pending") assert.equal(await run.ready(frame()), "proceed");
     if (when === "tested") assert.equal(await run.publish(), "publish");
     authorized = false;
     const decision = when === "tested" ? await run.next(job(1, true))
-      : when === "edited" ? await run.publish() : await run.ready();
+      : when === "edited" ? await run.publish() : await run.ready(frame());
     assert.equal(decision, "stop");
     await assert.rejects(run.next(job(2, true)));
     await assert.rejects(run.finish());
@@ -151,16 +154,16 @@ test("a model edit is single-use, reauthorized and limited to the exact fixture 
     calls++;
     return { status: "matched" as const, prompts: 1, candidate: fixed };
   };
-  for (const mode of ["cancel", "exhaust"] as const) assert.throws(() => controller(mode, read, solve));
-  const run = controller("success", read, solve);
+  for (const mode of ["cancel", "exhaust"] as const) assert.throws(() => controller(mode, read, kiroDriver(solve)));
+  const run = controller("success", read, kiroDriver(solve), false, "kiro-cli");
   assert.equal(await run.next(job(0)), "fix");
   assert.equal(await run.next(job(0)), undefined);
   assert.equal(calls, 0);
-  assert.equal(await run.ready(), "model " + Buffer.from(fixed).toString("base64"));
-  await assert.rejects(run.ready());
+  assert.equal(await run.ready(frame()), "model " + Buffer.from(fixed).toString("base64"));
+  await assert.rejects(run.ready(frame()));
   assert.equal(await run.publish(), "publish");
   assert.equal(await run.next(job(1)), "stop");
-  await assert.rejects(run.ready());
+  await assert.rejects(run.ready(frame()));
   assert.equal(calls, 1);
 });
 
@@ -168,14 +171,14 @@ test("tool use, missing or unexpected output, or mid-prompt revocation blocks th
   for (const failure of ["denied", "mismatch", "revoked", "multiple", "missing"]) {
     let active = true;
     const run = controller("success", async actor => active ? read(actor) : { ok: false, reason: "no_access" },
-      async () => {
+      kiroDriver(async () => {
         active = failure !== "revoked";
         return { status: failure === "denied" ? "denied" : "matched", prompts: failure === "multiple" ? 2 : 1,
           candidate: failure === "missing" ? undefined : failure === "mismatch" ? "dummy-secret"
             : fixture.replace("a - b", "a + b") };
-      });
+      }), false, "kiro-cli");
     assert.equal(await run.next(job(0)), "fix");
-    assert.equal(await run.ready(), "stop");
+    assert.equal(await run.ready(frame()), "stop");
     await assert.rejects(run.publish());
     await assert.rejects(run.finish());
   }
@@ -205,7 +208,7 @@ test("a second authorization after Runner startup can block both import and corr
   assert.equal(await run.beforePush(), "push");
   await assert.rejects(run.beforePush());
   assert.equal(await run.next(job(0)), "fix");
-  assert.equal(await run.ready(), "proceed");
+  assert.equal(await run.ready(frame()), "proceed");
   await assert.rejects(run.beforePush());
   assert.equal(await run.publish(), "publish");
   active = false;
@@ -220,8 +223,43 @@ test("the local Codex Sandbox cannot run a second inference on CI retry or redel
   const run = controller("success", read, undefined, true);
   assert.equal(await run.next(job(0)), "codex-local");
   assert.equal(await run.next(job(0)), undefined);
-  assert.equal(await run.ready(), "proceed");
+  assert.equal(await run.ready(frame()), "proceed");
   assert.equal(await run.publish(), "publish");
   assert.equal(await run.next(job(1)), "stop");
-  await assert.rejects(run.ready());
+  await assert.rejects(run.ready(frame()));
+});
+
+test("a missing or mismatched credit grant or Sandbox identity blocks a prompt", async () => {
+  let calls = 0;
+  const driver = kiroDriver(async () => { calls++; throw Error("unexpected prompt"); });
+  for (const info of ["sandbox-ready", frame().replace(uid, "unknown"), frame(1),
+    frame().replace(/\d{13}$/, "1000000000000"), frame() + " extra"]) {
+    const run = controller("success", read, driver, false, "kiro-cli");
+    await run.next(job(0));
+    assert.equal(await run.ready(info), "stop");
+    await assert.rejects(run.publish());
+  }
+  for (const grant of [undefined, "kiro-crew"] as const) {
+    const run = controller("success", read, driver, false, grant);
+    await run.next(job(0));
+    assert.equal(await run.ready(frame()), "stop");
+    await assert.rejects(runProbe("success", "kiro-cli", read, undefined, grant), /explicit opt-in/);
+  }
+  await assert.rejects(runProbe("success", "crew-kas", read), /explicit opt-in/);
+  assert.equal(calls, 0);
+});
+
+test("the manager delivers the Sandbox UID and failed SHA and drops a late repair on abort", async () => {
+  const stop = new AbortController();
+  let received = false;
+  const driver = kiroDriver(async input => {
+    received = input.sandboxUid === uid && input.sha === job(0).sha;
+    stop.abort();
+    return { status: "matched", prompts: 1, candidate: fixture.replace("a - b", "a + b") };
+  });
+  const run = controller("success", read, driver, false, "kiro-cli");
+  await run.next(job(0));
+  assert.equal(await run.ready(frame(), stop.signal), "stop");
+  assert.ok(received);
+  await assert.rejects(run.publish());
 });

@@ -1,6 +1,7 @@
 // One ACP prompt at most. This probe never evaluates a model response.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { setImmediate } from "node:timers/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { freeUsage } from "./kiro-usage.ts";
@@ -95,14 +96,14 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
       send(request(3, "session/prompt", { sessionId, prompt: [{ type: "text", text: pod ? podInstruction : instruction }] }));
       return;
     }
-    if (mode === "cancel") return cancelling && result.stopReason === "cancelled" ? "cancelled" : "failed";
+    if (mode === "cancel" || cancelling) return cancelling && result.stopReason === "cancelled" ? "cancelled" : "failed";
     if (result.stopReason !== "end_turn") return "failed";
     if (pod) return pod.verified() ? "verified" : "failed";
     return answer === fixed || answer === fixed.slice(0, -1) ? "matched" : "mismatch";
   }
   let done: Status | undefined;
   function cancel() {
-    if (mode !== "cancel" || stage !== 3 || done || cancelling) return;
+    if (stage !== 3 || done || cancelling) return;
     cancelling = true;
     answer = "";
     pod?.close();
@@ -123,11 +124,14 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
 
 export type KiroResult = { status: Status; prompts: number; candidate?: string };
 
-export async function probeKiro(mode: Mode, pod?: PodAccess): Promise<KiroResult> {
+export async function probeKiro(mode: Mode, pod?: PodAccess,
+  control?: { signal: AbortSignal; deadline: number }): Promise<KiroResult> {
+  const active = () => !control || (!control.signal.aborted && Date.now() < control.deadline);
+  if (!active()) return { status: "cancelled", prompts: 0 };
   if (mode !== "check") {
     // Check every prompt path, including CLI-only, cancellation and end-to-end.
     // A usage snapshot cannot reserve the balance or enforce a billing limit.
-    const { used, total } = freeUsage();
+    const { used, total } = freeUsage(control?.deadline);
     if (total - used < 1) throw Error("Insufficient included Kiro credits");
   }
   const root = mkdtempSync("/tmp/iris-kiro-");
@@ -148,17 +152,23 @@ export async function probeKiro(mode: Mode, pod?: PodAccess): Promise<KiroResult
       XDG_DATA_HOME: process.env.XDG_DATA_HOME || join(homedir(), ".local/share"),
       AWS_EC2_METADATA_DISABLED: "true", NO_COLOR: "1", DO_NOT_TRACK: "1",
     };
+    if (control) await setImmediate();
+    if (!active()) return { status: "cancelled", prompts: 0 };
     const check = spawnSync(cli, ["agent", "validate", "--path", file], {
-      env, cwd, timeout: 15_000, maxBuffer: 64 * 1024, stdio: ["ignore", "ignore", "pipe"],
+      env, cwd, timeout: control ? Math.max(1, Math.min(15_000, control.deadline - Date.now())) : 15_000,
+      killSignal: "SIGKILL", maxBuffer: 64 * 1024, stdio: ["ignore", "ignore", "pipe"],
     });
     if (check.status !== 0) {
       return { prompts: 0, status: check.stderr?.includes("not logged in") ? "auth-required" : "invalid-agent" };
     }
+    if (control) await setImmediate();
+    if (!active()) return { status: "cancelled", prompts: 0 };
     return await new Promise<KiroResult>(resolve => {
       const child = spawn(cli, ["acp", "--agent-engine", "v2", "--agent", selected.name, ...(pod ? [] : ["--trust-tools="])],
         { cwd, env, detached: true, stdio: ["pipe", "pipe", "ignore"] });
       let cancellation: NodeJS.Timeout | undefined;
       const turn = conversation(cwd, mode, message => {
+        if ("method" in message && message.method === "session/prompt" && !active()) throw Error("Stopped");
         child.stdin.write(JSON.stringify(message) + "\n");
         if (!pod && mode === "cancel" && "method" in message && message.method === "session/prompt") {
           cancellation = setTimeout(() => turn.cancel(), 250);
@@ -176,6 +186,12 @@ export async function probeKiro(mode: Mode, pod?: PodAccess): Promise<KiroResult
           try { process.kill(-child.pid, "SIGKILL"); } catch { /* process already exited */ }
         }
       }
+      const stop = () => {
+        if (status) return;
+        turn.cancel();
+        finish("cancelled");
+      };
+      control?.signal.addEventListener("abort", stop, { once: true });
       child.stdin.on("error", () => finish("failed"));
       child.once("error", () => finish("failed"));
       child.stdout.setEncoding("utf8").on("data", (data: string) => {
@@ -191,6 +207,7 @@ export async function probeKiro(mode: Mode, pod?: PodAccess): Promise<KiroResult
         }
       });
       child.once("close", () => {
+        control?.signal.removeEventListener("abort", stop);
         clearTimeout(timer);
         clearTimeout(cancellation);
         resolve({ status: status ?? "failed", prompts: turn.prompts, candidate: turn.candidate });

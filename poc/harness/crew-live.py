@@ -147,6 +147,8 @@ async def run(root, login, mode):
 
     async def send(runtime, method, params, **kwargs):
         if method == "session/prompt":
+            if state.get("stopping"):
+                raise PermissionError("stopped")
             state["stage"] = "prompt"
             assert runtime.acp_backend == "kas" and runtime.sandbox_wrapped_by_crew
             assert agent.read_text() == policy and identity == bridge.vault_identity_fingerprint()
@@ -278,7 +280,13 @@ if __name__ == "__main__":
     if (not __debug__ or not sys.flags.isolated or not sys.dont_write_bytecode
             or len(sys.argv) != 3 or sys.argv[1] not in ("--preflight", "--included-credits", "--cancel-before-prompt")):
         raise SystemExit("Use the installed Crew python -IB and select an explicit mode")
-    signal.signal(signal.SIGALRM, lambda *_: sys.exit("timeout"))
+    # Allow sessions.close_all() to run before the manager's process-group fallback.
+    def stop(*_):
+        state["stopping"] = True
+        raise SystemExit("stopped")
+
+    signal.signal(signal.SIGALRM, stop)
+    signal.signal(signal.SIGTERM, stop)
     signal.alarm(150)
     try:
         with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):

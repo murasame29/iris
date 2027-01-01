@@ -1,11 +1,6 @@
-import { execFile } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { promisify } from "node:util";
+import { crewProcess } from "./crew-process.ts";
 import { fixture } from "../identity/github.ts";
 
-const execute = promisify(execFile);
 const failed = "Kiro Crew did not return one verified, reviewed edit. No fallback.";
 
 export function crewResult(stdout: string) {
@@ -23,13 +18,8 @@ export function crewResult(stdout: string) {
   throw Error(failed);
 }
 
-export async function crewLive() {
+export async function crewLive(signal?: AbortSignal) {
   try {
-    const bin = dirname(realpathSync(join(homedir(), ".local/bin/kirocrew")));
-    const { stdout } = await execute(join(bin, "python"), ["-IB", join(import.meta.dirname, "crew-live.py"),
-      "--included-credits", process.execPath], {
-      env: {}, cwd: "/tmp", encoding: "utf8", timeout: 165_000, killSignal: "SIGKILL", maxBuffer: 16_384,
-    });
-    return crewResult(stdout);
+    return crewResult(await crewProcess("included", signal));
   } catch { throw Error(failed); }
 }

@@ -111,3 +111,13 @@ test("an unsolicited cancel or a completed prompt cannot satisfy the cancellatio
   turn.cancel();
   assert.equal(sent.length, 3);
 });
+
+test("external cancellation of an ordinary turn rejects late answers", () => {
+  const { turn, sent } = start("once");
+  turn.receive(response(2, session));
+  turn.cancel();
+  turn.receive(update(fixed));
+  assert.equal(turn.receive(completed), "failed");
+  assert.equal(turn.candidate, undefined);
+  assert.deepEqual(sent.slice(3), [{ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "sess-1" } }]);
+});

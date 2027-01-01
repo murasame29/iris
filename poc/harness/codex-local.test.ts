@@ -73,3 +73,15 @@ test("malformed, inconsistent or oversized replies, tools and model errors never
     assert.equal(calls, 2);
   }
 });
+
+test("aborting after tag verification prevents the local inference request", async () => {
+  const stop = new AbortController();
+  let calls = 0;
+  await assert.rejects(localInference(prompt, async (_url, options) => {
+    calls++;
+    stop.abort();
+    assert.equal(options?.signal?.aborted, true);
+    return Response.json({ models: [tag] });
+  }, stop.signal), { name: "AbortError" });
+  assert.equal(calls, 1);
+});

@@ -13,6 +13,8 @@ import { localInference, prompt } from "../harness/codex-local.ts";
 import { crewLive } from "../harness/crew-live.ts";
 import { runWithSource } from "../harness/crew-local.ts";
 import { probeKiro, type KiroResult } from "../harness/kiro.ts";
+import type { Input } from "../../packages/harness/index.ts";
+import { dispatchFixture, type FixtureDriver, type Grant } from "../harness/fixture-driver.ts";
 import { createRun } from "../lifecycle/run.ts";
 
 type Scenario = "success" | "exhaust" | "cancel" | "revoke";
@@ -43,7 +45,7 @@ export function parseJob(line: string): Job {
   return job;
 }
 
-export function controller(scenario: Scenario, read: (actor: "A") => Promise<ReadResult>, repair?: () => Promise<KiroResult>, codex = false) {
+export function controller(scenario: Scenario, read: (actor: "A") => Promise<ReadResult>, repair?: FixtureDriver, codex = false, grant?: Grant) {
   assert.ok(!(repair && codex) && (!(repair || codex) || scenario === "success"), "A model cannot be used for retry or cancellation tests");
   const taskId = randomUUID();
   const runId = randomUUID();
@@ -51,6 +53,7 @@ export function controller(scenario: Scenario, read: (actor: "A") => Promise<Rea
   let attempt = 0;
   let lastPush = -1;
   let phase: "ci" | "sandbox" | "editing" | "closed" = "ci";
+  let repairSha: string | undefined;
   let restoreSha: string | undefined;
   let patch: string | undefined;
   let run: ReturnType<typeof createRun> | undefined;
@@ -97,40 +100,47 @@ export function controller(scenario: Scenario, read: (actor: "A") => Promise<Rea
       run.cancel();
       return "stop";
     }
+    repairSha = job.sha;
     phase = "sandbox";
     if (scenario === "cancel") return "cancel";
     attempt++;
     return scenario === "exhaust" ? "fail-" + attempt : codex ? "codex-local" : "fix";
   }
 
-  async function ready() {
+  async function ready(line: string, signal = new AbortController().signal) {
     assert.ok(run && run.state === "repair" && phase === "sandbox");
     phase = "closed";
+    const ready = /^sandbox-ready ([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}) ([a-f0-9]{40}) ([0-9]{13})$/.exec(line);
+    const deadline = Number(ready?.[3]);
+    if (!ready || ready[2] !== repairSha || deadline <= Date.now() || deadline > Date.now() + 600_000
+        || signal.aborted) {
+      run.cancel();
+      return "stop";
+    }
     if (scenario === "cancel") {
       run.cancel();
       return "cancel";
     }
-    if (!(await read("A")).ok) {
-      run.revoke();
-      return "stop";
+    async function current() {
+      if (signal.aborted || Date.now() >= deadline || run?.state !== "repair") return false;
+      if (!(await read("A")).ok) {
+        run.revoke();
+        return false;
+      }
+      return !signal.aborted && Date.now() < deadline && run.state === "repair";
     }
     let decision = "proceed";
     if (repair) {
-      // The worker never receives CLI credentials. Only this single, exact
-      // source change may enter the Pod after rechecking the owner's access.
       assert.equal(attempt, 1, "Model retries are disabled");
-      const proposed = await repair();
-      if (proposed.status !== "matched" || proposed.prompts !== 1
-          || proposed.candidate !== fixture.replace("a - b", "a + b")) {
+      const proposed = await dispatchFixture(repair, {
+        sandboxUid: ready[1], sha: ready[2], deadline,
+      }, current, signal, grant);
+      if (!proposed) {
         run.cancel();
         return "stop";
       }
-      if (!(await read("A")).ok) {
-        run.revoke();
-        return "stop";
-      }
-      decision = "model " + Buffer.from(proposed.candidate).toString("base64");
-    }
+      decision = "model " + Buffer.from(proposed).toString("base64");
+    } else if (!await current()) return "stop";
     phase = "editing";
     return decision;
   }
@@ -171,7 +181,10 @@ export function controller(scenario: Scenario, read: (actor: "A") => Promise<Rea
   return { beforePush, next, ready, publish, restored, finish };
 }
 
-export async function runProbe(scenario: Scenario, harness: Harness, live?: Read, sourceSha = fixtureSha) {
+export async function runProbe(scenario: Scenario, harness: Harness, live?: Read, sourceSha = fixtureSha, grant?: Grant) {
+  assert.ok(["fixed", "kiro-cli", "codex-acp", "crew-local", "crew-kas"].includes(harness));
+  assert.ok(grant === (harness === "kiro-cli" ? "kiro-cli" : harness === "crew-kas" ? "kiro-crew" : undefined),
+    "The selected included-credit route requires its own explicit opt-in");
   assert.ok((scenario === "success" || harness === "fixed") && !(live && scenario === "revoke"));
   let revoked = false;
   const read: Read = live ?? (async actor => actor === "A" && !revoked
@@ -181,7 +194,7 @@ export async function runProbe(scenario: Scenario, harness: Harness, live?: Read
   const other = await read("B");
   assert.ok(!other.ok && other.reason === "no_access", "B must not have access");
   console.log({ identity: live ? "GitHub App" : "simulated", harness, scenario, sourceSha });
-  return controlled(scenario, harness, read, source.file, () => { revoked = true; });
+  return controlled(scenario, harness, read, source.file, () => { revoked = true; }, grant);
 }
 
 // This single-account diagnostic has no second user and cannot select a model.
@@ -193,26 +206,45 @@ export async function runSingleProbe(read: () => Promise<ReadResult>, identity: 
   return controlled("success", "fixed", read, source.file);
 }
 
+function managerDriver(harness: Harness): FixtureDriver | undefined {
+  if (harness === "crew-kas") return {
+    harness: "kiro-crew", billing: "included",
+    async run({ signal }) {
+      const { candidate, startupMs, runMs, credits } = await crewLive(signal);
+      console.log(JSON.stringify({ harness, edits: 1, reviews: 1, startupMs, runMs, credits }));
+      return candidate;
+    },
+  };
+  if (harness === "crew-local") return {
+    harness: "kiro-crew", billing: "offline",
+    async run({ signal }) {
+      const started = Date.now();
+      const answer = await localInference(prompt, fetch, signal);
+      const candidate = await runWithSource(answer.candidate, signal);
+      console.log(JSON.stringify({ harness, prompts: 1, tokens: answer.tokens, elapsedMs: Date.now() - started }));
+      return candidate;
+    },
+  };
+  if (harness === "kiro-cli") return kiroDriver(input => probeKiro("once", undefined, input));
+}
+
+export function kiroDriver(probe: (input: Input) => Promise<KiroResult>): FixtureDriver {
+  return {
+    harness: "kiro-cli", billing: "included",
+    async run(input) {
+      const started = Date.now();
+      const result = await probe(input);
+      console.log(JSON.stringify({ harness: "kiro-cli", engine: "v2", prompts: result.prompts,
+        status: result.status, elapsedMs: Date.now() - started }));
+      if (result.status === "matched" && result.prompts === 1) return result.candidate;
+    },
+  };
+}
+
 async function controlled(scenario: Scenario, harness: Harness, read: (actor: "A") => Promise<ReadResult>,
-  file: string, revoke?: () => void) {
+  file: string, revoke?: () => void, grant?: Grant) {
   const codex = harness === "codex-acp";
-  const state = controller(scenario, read, harness === "crew-kas" ? async () => {
-    const { candidate, startupMs, runMs, credits } = await crewLive();
-    console.log(JSON.stringify({ harness, edits: 1, reviews: 1, startupMs, runMs, credits }));
-    return { status: "matched", prompts: 1, candidate };
-  } : harness === "crew-local" ? async () => {
-    const started = Date.now();
-    const answer = await localInference(prompt);
-    const candidate = await runWithSource(answer.candidate);
-    console.log(JSON.stringify({ harness, prompts: 1, tokens: answer.tokens, elapsedMs: Date.now() - started }));
-    return { status: "matched", prompts: 1, candidate };
-  } : harness === "kiro-cli" ? async () => {
-    const started = Date.now();
-    const result = await probeKiro("once");
-    console.log(JSON.stringify({ harness: "kiro-cli", engine: "v2", prompts: result.prompts,
-      status: result.status, elapsedMs: Date.now() - started }));
-    return result;
-  } : undefined, codex);
+  const state = controller(scenario, read, managerDriver(harness), codex, grant);
   const home = mkdtempSync(join(tmpdir(), "iris-e2e-"));
   try {
     const child = spawn("bash", [join(import.meta.dirname, "../gitea/run.sh"), "--controlled"], {
@@ -220,6 +252,8 @@ async function controlled(scenario: Scenario, harness: Harness, read: (actor: "A
         ...(codex ? { IRIS_LOCAL_ACP: join(homedir(), ".local/lib/node_modules/@agentclientprotocol/codex-acp") } : {}) },
       stdio: ["pipe", "inherit", "inherit", "pipe"],
     });
+    const stop = new AbortController();
+    child.once("exit", () => stop.abort());
     const exit = once(child, "close");
     const feed = createInterface({ input: child.stdio[3] as Readable });
     child.stdin!.on("error", () => {}); // The exit status below is authoritative on a broken pipe.
@@ -241,7 +275,7 @@ async function controlled(scenario: Scenario, harness: Harness, read: (actor: "A
           continue;
         }
         assert.ok(!pushPending, "Missing access check before push");
-        const decision = line === "sandbox-ready" ? await state.ready()
+        const decision = line.startsWith("sandbox-ready") ? await state.ready(line, stop.signal)
           : line === "edit-complete" ? await state.publish()
           : await state.next(parseJob(line));
         if (decision === "publish") pushPending = true;
@@ -272,5 +306,5 @@ if (import.meta.main) {
     && options.length === models + Number(live),
     "usage: node poc/e2e/run.ts --kind [success|exhaust|cancel|revoke] [--github] [--kiro-included-credits|--codex-local|--crew-local|--crew-included-credits]");
   await runProbe(scenario, kiro ? "kiro-cli" : codex ? "codex-acp" : crew ? "crew-local" : kas ? "crew-kas" : "fixed",
-    live ? githubFromEnv() : undefined, live ? process.env.IRIS_TEST_SHA : undefined);
+    live ? githubFromEnv() : undefined, live ? process.env.IRIS_TEST_SHA : undefined, kiro ? "kiro-cli" : kas ? "kiro-crew" : undefined);
 }

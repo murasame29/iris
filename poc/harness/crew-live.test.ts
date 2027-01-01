@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fixture } from "../identity/github.ts";
@@ -107,4 +107,44 @@ with TemporaryDirectory() as scratch:
   });
   assert.equal(child.status, 0, child.stderr);
   assert.equal(child.stdout, "");
+});
+
+test("abort terminates a synthetic Crew worker and waits for close without accepting its late answer", t => {
+  const root = mkdtempSync("/tmp/iris-crew-abort-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, ".local/bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "kirocrew"), "");
+  writeFileSync(join(bin, "python"), `#!/bin/bash
+set -eu
+here=$(/usr/bin/dirname "$0")
+trap 'echo stopped > "$here/done"; /bin/cat "$here/report"; exit 0' TERM
+echo "$$" > "$here/pid"
+while true; do /bin/sleep 0.02; done
+`, { mode: 0o700 });
+  writeFileSync(join(bin, "report"), JSON.stringify(report));
+  const script = `
+    import assert from "node:assert/strict";
+    import { existsSync, readFileSync } from "node:fs";
+    import { setTimeout } from "node:timers/promises";
+    import { crewLive } from "./crew-live.ts";
+    const bin = process.env.HOME + "/.local/bin/";
+    const stop = new AbortController();
+    const closed = assert.rejects(crewLive(stop.signal), { message: ${JSON.stringify(failure)} });
+    for (let n = 0; n < 100 && !existsSync(bin + "pid"); n++) await setTimeout(10);
+    stop.abort();
+    await closed;
+    assert.ok(existsSync(bin + "done"));
+    const pid = Number(readFileSync(bin + "pid", "utf8"));
+    assert.ok(!existsSync("/proc/" + pid));
+  `;
+  const log = join(root, "out");
+  const fd = openSync(log, "w");
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: import.meta.dirname, env: { HOME: root }, stdio: ["ignore", fd, fd], timeout: 6000,
+  });
+  closeSync(fd);
+  assert.ifError(child.error);
+  assert.equal(child.status, 0, readFileSync(log, "utf8"));
+  assert.equal(readFileSync(log, "utf8"), "");
 });
