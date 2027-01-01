@@ -1,4 +1,4 @@
-import { runOwnerProbe } from "../e2e/run.ts";
+import { runSingleProbe } from "../e2e/run.ts";
 import { deviceOwner } from "./device.ts";
 import { fixture, fixtureSha, type ReadResult } from "./github.ts";
 import { registration } from "./registration.ts";
@@ -61,7 +61,7 @@ if (import.meta.main) {
     selection: "selected", deviceLogin: "not tested", repositoryAccess: "not tested" }));
   if (mode === "--ci") {
     const token = await deviceOwner(repo, expected.clientId);
-    await runOwnerProbe(ownerAccess(repo, expected, token));
+    await runSingleProbe(ownerAccess(repo, expected, token));
     console.log(JSON.stringify({ ownerCheck: "passed", twoIdentities: "not tested", revocation: "not tested" }));
   }
 }

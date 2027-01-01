@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runOwnerProbe } from "../e2e/run.ts";
+import { runSingleProbe } from "../e2e/run.ts";
 import { fixture, fixtureSha } from "./github.ts";
 import { ownerAccess } from "./owner.ts";
 
@@ -55,7 +55,7 @@ test("wrong account, suspended or overprivileged app, wrong repo and wider acces
     [user, apps, { total_count: 2, repositories: [target, target] }], [user, apps, { ...repos, total_count: 3 }],
   ]) {
     const { read, calls } = client([...replies, ...ok]);
-    await assert.rejects(runOwnerProbe(read), /could not verify/);
+    await assert.rejects(runSingleProbe(read), /Could not verify/);
     assert.deepEqual(await read(), denied);
     assert.deepEqual(calls, urls.slice(0, replies.length));
   }

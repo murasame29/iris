@@ -10,12 +10,13 @@ import type { Readable } from "node:stream";
 import type { Report } from "../ci/verify.ts";
 import { fixture, fixtureSha, githubFromEnv, type Read, type ReadResult } from "../identity/github.ts";
 import { localInference, prompt } from "../harness/codex-local.ts";
+import { crewLive } from "../harness/crew-live.ts";
 import { runWithSource } from "../harness/crew-local.ts";
 import { probeKiro, type KiroResult } from "../harness/kiro.ts";
 import { createRun } from "../lifecycle/run.ts";
 
 type Scenario = "success" | "exhaust" | "cancel" | "revoke";
-type Harness = "fixed" | "kiro-cli" | "codex-acp" | "crew-local";
+type Harness = "fixed" | "kiro-cli" | "codex-acp" | "crew-local" | "crew-kas";
 type Job = { sha: string; runId: string; jobId: string; conclusion: string; tests: number; passed: number };
 
 // A full-index diff is deterministic for these two allowed versions of add.js.
@@ -185,9 +186,9 @@ export async function runProbe(scenario: Scenario, harness: Harness, live?: Read
 
 // This single-account diagnostic has no second user and cannot select a model.
 // It never creates a simulated B or satisfies the two-identity revocation test.
-export async function runOwnerProbe(read: () => Promise<ReadResult>, identity: "GitHub App owner" | "GitHub CLI owner" = "GitHub App owner") {
+export async function runSingleProbe(read: () => Promise<ReadResult>, identity: "GitHub App owner" | "GitHub CLI owner" | "GitHub App member" = "GitHub App owner") {
   const source = await read();
-  assert.ok(source.ok && source.file === fixture, "Owner could not verify the private fixture");
+  assert.ok(source.ok && source.file === fixture, "Could not verify the private fixture");
   console.log({ identity, otherIdentity: "not tested", harness: "fixed", sourceSha: fixtureSha });
   return controlled("success", "fixed", read, source.file);
 }
@@ -195,7 +196,11 @@ export async function runOwnerProbe(read: () => Promise<ReadResult>, identity: "
 async function controlled(scenario: Scenario, harness: Harness, read: (actor: "A") => Promise<ReadResult>,
   file: string, revoke?: () => void) {
   const codex = harness === "codex-acp";
-  const state = controller(scenario, read, harness === "crew-local" ? async () => {
+  const state = controller(scenario, read, harness === "crew-kas" ? async () => {
+    const { candidate, startupMs, runMs, credits } = await crewLive();
+    console.log(JSON.stringify({ harness, edits: 1, reviews: 1, startupMs, runMs, credits }));
+    return { status: "matched", prompts: 1, candidate };
+  } : harness === "crew-local" ? async () => {
     const started = Date.now();
     const answer = await localInference(prompt);
     const candidate = await runWithSource(answer.candidate);
@@ -260,11 +265,12 @@ if (import.meta.main) {
   const live = options.includes("--github");
   const codex = options.includes("--codex-local");
   const crew = options.includes("--crew-local");
-  const models = Number(kiro) + Number(codex) + Number(crew);
+  const kas = options.includes("--crew-included-credits");
+  const models = Number(kiro) + Number(codex) + Number(crew) + Number(kas);
   assert.ok(flag === "--kind" && (scenario === "success" || scenario === "exhaust" || scenario === "cancel"
     || (scenario === "revoke" && !live)) && models <= 1 && (!models || scenario === "success")
     && options.length === models + Number(live),
-    "usage: node poc/e2e/run.ts --kind [success|exhaust|cancel|revoke] [--github] [--kiro-included-credits|--codex-local|--crew-local]");
-  await runProbe(scenario, kiro ? "kiro-cli" : codex ? "codex-acp" : crew ? "crew-local" : "fixed",
+    "usage: node poc/e2e/run.ts --kind [success|exhaust|cancel|revoke] [--github] [--kiro-included-credits|--codex-local|--crew-local|--crew-included-credits]");
+  await runProbe(scenario, kiro ? "kiro-cli" : codex ? "codex-acp" : crew ? "crew-local" : kas ? "crew-kas" : "fixed",
     live ? githubFromEnv() : undefined, live ? process.env.IRIS_TEST_SHA : undefined);
 }

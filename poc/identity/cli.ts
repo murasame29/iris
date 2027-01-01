@@ -1,4 +1,4 @@
-import { runOwnerProbe } from "../e2e/run.ts";
+import { runSingleProbe } from "../e2e/run.ts";
 import { fixture, fixtureSha, type ReadResult } from "./github.ts";
 import { ownerRepository } from "./registration.ts";
 
@@ -33,6 +33,6 @@ export function cliAccess(repo: string, run?: (args: string[]) => Promise<string
 if (import.meta.main) {
   const [flag, repo, ...other] = process.argv.slice(2);
   if (flag !== "--kind" || !repo || other.length) throw Error("usage: npm run poc:github:cli -- OWNER/REPO");
-  await runOwnerProbe(cliAccess(repo), "GitHub CLI owner");
+  await runSingleProbe(cliAccess(repo), "GitHub CLI owner");
   console.log(JSON.stringify({ cliOwnerCheck: "passed", appAuthorization: "not tested", revocation: "not tested" }));
 }

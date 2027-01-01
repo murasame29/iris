@@ -29,6 +29,10 @@ npm run poc:e2e -- success --crew-local
 - [Codex ACP](../harness/codex-local.md) は Node.js の専用 Sandbox で起動する。Gitea のログと取得元のファイルが固定入力と一致した場合だけ、同じソース SHA を Pod に復元する。管理側が定型の依頼だけをホストの Ollama へ中継する。検証済みの回答を Pod で適用し、元のテストと別 clone で確認してから内部 CI へ送る。
 - [Kiro Crew](../harness/crew-exec.md) は WSL の TaskRunner でローカルモデルの回答を検査する。標準のセッションと自己レビューは合成し、実際のテストの成否で再試行と再開を確認する。その後、権限を再確認して編集専用 Sandbox へ渡す。KAS の実認証や Crew の自律編集は検証に含まない。
 
+## Kiro Crew の標準 KAS で実行する
+
+`npm run poc:e2e -- success --crew-included-credits` は [利用枠の事前確認](../harness/crew-live.md) に成功した場合だけ、固定の加算課題を Crew に送る。管理側で 1 件の修正案を取得し、独立テストとレビューを通した後、権限を再確認して編集用 Sandbox で適用する。別のモデルや固定修正への切り替えは行わない。
+
 ## Kiro CLI の修正案で実行する
 
 [単体プローブの実行条件](../harness/kiro.md) を満たし、利用枠内での実行を確認できた場合に限り、次を実行する。実モデルへの依頼を 1 件送る。追加購入や課金設定の変更は行わない。
@@ -55,6 +59,7 @@ WSL2 で [Gitea の実機検証](../gitea/) と同じ構成と [Agent Sandbox v1
 
 | 条件 | Task ID / Iris Run ID | 内部コミットと CI | 終了時の確認 |
 | --- | --- | --- | --- |
+| Kiro Crew・標準 KAS | `3c0b1823-3062-48a9-a8b5-22929341b040` / `e34ca3d4-163a-4559-b4ac-cc47440009b5` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。TaskRunner で修正とレビュー各 1 回、差分復元に成功 |
 | GitHub CLI・取得後も本人 ID を照合 | `9c9aed60-25a4-4d4c-88d5-875a2328cdcf` / `5f312a95-c9e4-4fcc-a302-d87fb34317d2` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。毎回ファイル取得前後の本人 ID が一致。復元した差分も一致 |
 | GitHub CLI・組織オーナー | `2c332a76-187f-4a4c-b58a-6f86cef39ffd` / `1d58608c-48ca-40d2-a697-b8a0a32ebaa0` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。非公開リポジトリから固定ファイルを読み、固定処理で修正して差分を復元。上流の変更なし |
 | Kiro CLI・push 直前の再認可 | `46269b5b-1c9c-43f2-aa1f-8418bcb18caa` / `f44ea371-583f-4c8b-9ac1-ef3e6ed76af2` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。残枠確認と修正案の照合に 14,171 ms。依頼 1 件。再認可と差分復元に成功 |
@@ -68,7 +73,7 @@ WSL2 で [Gitea の実機検証](../gitea/) と同じ構成と [Agent Sandbox v1
 | キャンセル | `47640274-bf1b-4ac6-a1f5-3bb3c099c981` / `0dd2fc24-4801-41b6-922e-868f3a2b8ce1` | 1 で 0/2 成功。Sandbox の起動後に停止 | `cancelled`。編集・修正コミット・次の CI・成果物なし |
 | 上限 | `56865f34-0e62-4b8d-9c6e-94deab43358b` / `9d096627-1c54-4e90-850c-d618c8e8ab81` | 1 → 2 で `486e812` → 3 で `0f9ba8d`。各 0/2 成功 | `failed`。再修正 1 回で停止、成果物なし |
 
-Kiro の実測は Kiro CLI 2.37.0、v2 エンジン、ACP v1 を使用した。GitHub CLI の行は実際の組織オーナー 1 人で実行し、ほかの行は疑似 A・B を使った。初期の Kiro の 3 実行では Runner 6 台すべてで、初回から Gitea への接続成功と対照先のタイムアウトを確認した。
+Kiro CLI の実測は Kiro CLI 2.37.0、v2 エンジン、ACP v1 を使用した。GitHub CLI の行は実際の組織オーナー 1 人で実行し、ほかの行は疑似 A・B を使った。初期の Kiro の 3 実行では Runner 6 台すべてで、初回から Gitea への接続成功と対照先のタイムアウトを確認した。
 
 再修正の上限は Controller の権限縮小後にも再検証した。Task `1a0b87c8-485e-4881-bddc-273149be79b9`、Run `984a45ed-bfd7-4c88-b9df-577ae0feea1b` でも CI 3 回目で停止し、成果物を返さなかった。
 
@@ -86,4 +91,4 @@ Kiro の実測は Kiro CLI 2.37.0、v2 エンジン、ACP v1 を使用した。G
 
 [本人権限の手順](../identity/) に従い、検証先と 2 人分の GitHub App User Access Token を設定する。`node poc/identity/run.ts --github --preflight` が通ったら、A の権限を外す前に `npm run poc:e2e -- success --github` で実行する。上流から読む対象は非公開のテスト用リポジトリの `add.js` だけで、テストとワークフローは Iris 側の固定版を使う。本人トークンは管理側でのみ使用する。失効や確認エラーは拒否として扱う。
 
-強制終了時の片付けは [Gitea の手順](../gitea/) を参照。通常実行で使う一時リポジトリや資格情報は各実行に限定し、Docker のイメージキャッシュは残す。Crew 標準のモデル経路を含む比較、外部から届く Webhook の検証、プロセス再起動をまたぐ重複防止、ログの常時配信はこの検証の対象外。
+強制終了時の片付けは [Gitea の手順](../gitea/) を参照。通常実行で使う一時リポジトリや資格情報は各実行に限定し、Docker のイメージキャッシュは残す。外部から届く Webhook の検証、プロセス再起動をまたぐ重複防止、ログの常時配信はこの検証の対象外。
