@@ -29,7 +29,7 @@ npm run poc:ci
 | Issue | 確認できた範囲 | 残っている確認 |
 | --- | --- | --- |
 | [#2 本人権限](poc/identity/) | 一般メンバーの App 認可で取得。[Read 解除後約 680 ms で配信停止](poc/identity/#一般メンバーの実測)。[組織から外れた本人の閲覧拒否](poc/identity/#組織から外れた本人の閲覧拒否) と [待機中の SSE 接続終了](poc/identity/#接続中のログ配信を止める)・再接続拒否を確認 | 初めから閲覧できない別人 B の実アカウントで検証 |
-| [#3 Agent Sandbox](poc/sandbox/) | [起動前の通信制御](poc/network/)、2 Run の分離と回収、Controller の権限と Pod 定義の制限。[gVisor の実機試験](poc/sandbox/#gvisor-の検証) ではループバックだけを許可。[運用候補の Cilium](poc/network/#運用候補の-cilium-での検証) と [Job の回収](poc/network/#job-の終了と回収) を 3 台で実測 | ユーザー名前空間は上限 0 で起動失敗。運用先での Agent Sandbox とサポート対象ランタイムは未検証 |
+| [#3 Agent Sandbox](poc/sandbox/) | [起動前の通信制御](poc/network/)、2 Run の分離と回収、Controller の権限と Pod 定義の制限。[gVisor の実機試験](poc/sandbox/#gvisor-の検証) ではループバックだけを許可。[運用候補の Cilium](poc/network/#運用候補の-cilium-での検証) と [Job の回収](poc/network/#job-の終了と回収) を 3 台で実測 | ユーザー名前空間は上限 0 で起動失敗。運用先の Agent Sandbox とテンプレート制限は未検証。[追加ランタイム](poc/sandbox/#ランタイムの選択) は任意 |
 | [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) の失敗・成功・スキップ、ジョブ権限、成果物の権限剥奪と削除を確認。署名付き URL は削除まで再利用できた | [互換性比較](poc/gitea/compatibility.md) の GitHub 側の実測、期限切れと物理削除 |
 | [#5 ハーネス](poc/harness/) | [Codex ACP](poc/harness/codex-local.md)、[Kiro CLI と MCP](poc/harness/kiro-pod.md)、[Kiro Crew の標準 KAS とレビュー](poc/harness/crew-live.md) を実測 | 任意の課題に対する権限・終了制御、配布条件の確認 |
 | [#6 通し検証](poc/e2e/) | 3 種のハーネスで修正・再テスト・差分復元に成功。途中停止、上限停止、内部 push 直前の失効も検査 | Webhook の実配信、プロセス再起動後の重複防止 |
@@ -65,7 +65,8 @@ flowchart TB
         API["Hono API"] --> Task["Task / Run"]
         Task --> DB[("PostgreSQL · 状態、イベント、監査")]
         Task --> Auth["本人・所有者・権限の照合"]
-        Task --> Controller["Sandbox Controller · 制限した ServiceAccount"]
+        Task --> Profile["管理側で実行環境を選択 · RuntimeClass は任意"]
+        Profile --> Controller["Sandbox Controller · 制限した ServiceAccount"]
         Task --> Adapter["ハーネス接続 · モデルの認証"]
         Task --> Skills["固定した版の Skills"]
         Check["差分検査と内部保存"] -->|"保存直前の再認可"| Auth
@@ -87,5 +88,7 @@ flowchart TB
     Git -->|"対象を読むジョブトークン"| CI
     CI -->|"対象 SHA、実行 ID、テスト結果"| Task
 ```
+
+[実行環境](poc/sandbox/#ランタイムの選択) は管理者の許可リストから選ぶ。既定のランタイムでも Run ごとの作業領域、通信制限、停止と回収は必須。指定した環境が使えないときに、既定の環境へ自動で切り替えない。
 
 本人の GitHub トークンを使うのは管理側の認可・公開処理だけ。Agent と CI の作業領域を分け、上流への書き込み権限をどちらにも渡さない。モデルの接続先と実行場所は [ハーネス別の検証](poc/harness/) に記録した。

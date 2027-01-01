@@ -40,6 +40,14 @@ WSL2 の Ubuntu 24.04.4 で Docker 29.5.3、kubectl 1.36.0、kind 0.33.0、Kuber
 
 検証後に Run の Pod、Sandbox、PVC、Service が残っていないことを確認し、kind クラスタも削除した。
 
+## ランタイムの選択
+
+[共通の選択処理](runtime.ts) は管理者が許可したプロファイル名と、実行経路が必要とする操作（`exec`、`logs`）を受け取る。選択を省略した場合だけ `default` を参照する。管理者は既定値にクラスを指定することも、明示的に `null` を設定して Pod の `runtimeClassName` を省略することもできる。指定した名前が登録されていない場合、必要な操作が不足する場合、名前付きのプロファイルに有効なクラスがない場合は停止する。利用者から任意の Pod 設定を受け取らない。
+
+kind の検証は既定と `iris-gvisor` の 2 構成に限定する。[Pod 定義](resources.ts) から [Admission の検査](workloads.ts) にも同じクラス指定を反映する。[オフライン試験](runtime.test.ts) は別のクラス名でも選択処理が成立すること、未登録名と操作不足を拒否することを確認する。選択できたことだけではクラスタの機能や隔離の強さを証明できない。
+
+[Amazon EKS の Nitro Sandboxes](https://docs.aws.amazon.com/eks/latest/userguide/sandboxing.html) では `isolated-sandbox` と `confidential-sandbox` が選択例になる。実行ポリシーによって `exec` やログ取得が制限されるため、導入時に必要な操作とポリシーを照合し、対象環境での実測が必要。AWS 上での起動やポリシー生成は行っていない。
+
 ## gVisor の検証
 
 `npm run poc:gvisor` は Linux x86_64 と `zstd`、`sha512sum` を必要とする。[導入スクリプト](install-gvisor.sh) は [gVisor 20261231.0](https://github.com/gvisor/gvisor/releases/tag/release-20261231.0) の [公式アーカイブ](https://gvisor.dev/docs/user_guide/install/) を取得し、固定した [SHA-512](https://storage.googleapis.com/gvisor/releases/release/20261231.0/x86_64/gvisor.tar.zstd.sha512) と照合する。ランダムなクラスタ名、kind のラベル、ローカルの API サーバーのポートが一致する使い捨てノード内でのみ、展開と [containerd の設定](https://gvisor.dev/docs/user_guide/containerd/configuration/)・再起動を行う。ホストに runsc をインストールしない。

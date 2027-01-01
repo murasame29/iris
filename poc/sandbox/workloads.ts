@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { runtimeConstraint } from "./runtime.ts";
 import { controllerUser } from "./access.ts";
 import { binding, policy, type Kubectl } from "./admission.ts";
 import { editSandbox, kiroSandbox, namespace, sandbox } from "./resources.ts";
@@ -47,9 +48,7 @@ export function workloadPolicy(profile: Profile) {
             + " && has(variables.c.env) && size(variables.c.env) == 1"
             + " && variables.c.env[0].name == 'HOME' && variables.c.env[0].value == '/work/home'",
           message: "Iris requires the fixed workload environment" },
-        { expression: profile === "gvisor"
-            ? "has(object.spec.runtimeClassName) && object.spec.runtimeClassName == 'iris-gvisor'"
-            : "!has(object.spec.runtimeClassName)", message: "Iris requires the selected runtime" },
+        { expression: runtimeConstraint(allowed[0].spec), message: "Iris requires the selected runtime" },
       ],
     },
   };

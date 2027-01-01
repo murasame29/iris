@@ -1,4 +1,12 @@
 import assert from "node:assert/strict";
+import { runtimeFields, type RuntimeProfile } from "./runtime.ts";
+
+// The disposable kind lab has two fixed templates. Other clusters provide
+// their own profiles and checks without changing the common resolver.
+const labRuntimes = new Map<string, RuntimeProfile>([
+  ["default", { runtimeClassName: null, operations: ["exec", "logs"] }],
+  ["gvisor", { runtimeClassName: "iris-gvisor", operations: ["exec", "logs"] }],
+]);
 
 export const namespace = "iris-m0";
 export const release = "v1.0.15";
@@ -48,7 +56,7 @@ function podSpec(name: Run | "allowed" | "blocked", gvisor = false) {
 body="$(wget -qO- -T 1 http://127.0.0.1:8080/)"
 test "$body" = "$1"`;
   return {
-    ...(gvisor ? { runtimeClassName: "iris-gvisor" } : {}),
+    ...runtimeFields(labRuntimes, gvisor ? "gvisor" : undefined, ["exec"]),
     automountServiceAccountToken: false, enableServiceLinks: false, restartPolicy: "Never",
     terminationGracePeriodSeconds: 2,
     securityContext: {

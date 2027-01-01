@@ -53,8 +53,8 @@ function ready(run: Run, started: number) {
   assert.equal(spec.initContainers, undefined);
   assert.equal(spec.containers[0].envFrom, undefined);
   assert.deepEqual(spec.containers[0].env, [{ name: "HOME", value: "/work/home" }]);
+  assert.equal(spec.runtimeClassName, gvisor ? "iris-gvisor" : undefined);
   if (gvisor) {
-    assert.equal(spec.runtimeClassName, "iris-gvisor");
     const { items } = JSON.parse(exec("docker", ["exec", cluster + "-control-plane",
       "crictl", "pods", "--namespace", namespace, "-o", "json"]));
     const current = items.filter((pod: { metadata: { uid: string }; state: string }) =>
