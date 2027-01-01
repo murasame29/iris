@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, createReadStream, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { prepareWorkspace, readSource, replaceOperator, verifyWorkspace } from "./kiro-fixture.ts";
 import { networkGuard } from "../sandbox/resources.ts";
 
 export const binaries = [
@@ -62,4 +63,11 @@ export async function checkKiroPod(inside: Inside, control: string) {
   await stageBinaries(inside);
   const script = readFileSync(new URL("./kiro-offline.mjs", import.meta.url), "utf8");
   console.log(parseOffline(inside(["node", "--input-type=module", "-"], script)));
+  const base = prepareWorkspace(inside);
+  console.log({ ...base, actor: "fixed-control" });
+  assert.ok(readSource(inside).includes("return a - b;"));
+  replaceOperator(inside);
+  const result = verifyWorkspace(inside);
+  assert.equal(result.sha, base.sha);
+  console.log({ sha: result.sha, passed: result.passed, external: "verified", actor: "fixed-control" });
 }
