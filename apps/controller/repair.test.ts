@@ -95,6 +95,25 @@ test("an included driver grant for the first edit is not reused to fund an autom
   assert.equal(events.at(-2), "remove uid-1");
 });
 
+test("cancelling during the final Sandbox UID check prevents an included driver from starting", async () => {
+  const { options, events, row } = setup(1, "included");
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  options.current = async () => {
+    if (events.includes("grant")) {
+      entered.resolve();
+      await release.promise;
+    }
+    return true;
+  };
+  const result = repair(ref, options);
+  await entered.promise;
+  row.state = "cancelled"; // API commit, before the controller's next periodic read.
+  release.resolve();
+  assert.equal(await result, "cancelled");
+  assert.deepEqual(events, ["claim 0", "create 0", "check a", "grant", "remove uid-0"]);
+});
+
 test("an absent, unsupported, inconsistent, running or foreign selection never claims work", async () => {
   for (const change of ["none", "unavailable", "other", "running", "owner", "empty"]) {
     const { options, events, row } = setup();

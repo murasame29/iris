@@ -177,6 +177,32 @@ test("a stop or deadline while finish waits for the Run lock cancels the exact a
   }
 });
 
+test("a stop or deadline while retry waits for a lock cannot authorize the next attempt", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10_000 });
+  for (const cause of ["stop", "deadline"]) {
+    const { options, control, events, row } = setup();
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    options.sandbox.execute = async () => "retry" as const;
+    options.store.retry = async (attempt, guard) => {
+      waiting.resolve();
+      await release.promise;
+      if (guard?.() !== false) return true;
+      await options.store.cancelAttempt(attempt);
+      return false;
+    };
+    const pending = execute(input, options);
+    await waiting.promise;
+    if (cause === "stop") control.abort();
+    else t.mock.timers.setTime(options.deadline);
+    release.resolve();
+    assert.equal(await pending, "cancelled");
+    assert.equal(row.state, "cancelled");
+    assert.equal(row.attempt, 0);
+    assert.equal(events.filter(event => event === "cancel").length, 1);
+  }
+});
+
 test("a past deadline prevents provisioning, even before the timer fires", async () => {
   const { options, events } = setup();
   options.deadline = Date.now() - 1;

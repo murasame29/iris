@@ -38,7 +38,6 @@ async function apply(client: PoolClient, runId: string, run: LockedRun, change: 
     current = change.attempt;
   } else if (run.state === "running") {
     if ("attempt" in change && change.attempt !== current) return false;
-    if (change.state === "retryable" && change.attempt >= 2) return false;
     const finish = await client.query(
       `UPDATE iris_attempts SET outcome = $3, finished_at = clock_timestamp()
        WHERE run_id = $1 AND attempt = $2 AND outcome IS NULL AND ($4::text IS NULL OR sha = $4)`,
@@ -105,11 +104,12 @@ export function taskStore(pool: Pool) {
     return { ...run, harness };
   }
 
-  async function changeRun(ref: RunRef, change: Change, canSucceed?: () => boolean) {
+  async function changeRun(ref: RunRef, change: Change, canAdvance?: () => boolean) {
     const values = key(ref);
     if (!values.every(id)) return false;
     if ("attempt" in change && (!commit(change.sha) || !Number.isInteger(change.attempt)
       || change.attempt < 0 || change.attempt > 2)) return false;
+    if (change.state === "retryable" && change.attempt >= 2) return false;
 
     const client = await pool.connect();
     let discard = false;
@@ -123,11 +123,11 @@ export function taskStore(pool: Pool) {
       }
       // Keep the Run lock if a blocked Attempt update outlives the deadline.
       const cancel = { ...change, state: "cancelled" as const };
-      let cancelled = canSucceed !== undefined && canSucceed() !== true;
-      if (canSucceed && !cancelled) await client.query("SAVEPOINT before_success");
+      let cancelled = canAdvance !== undefined && canAdvance() !== true;
+      if (canAdvance && !cancelled) await client.query("SAVEPOINT before_advance");
       let changed = await apply(client, values[2], rows[0], cancelled ? cancel : change);
-      if (changed && canSucceed && !cancelled && canSucceed() !== true) {
-        await client.query("ROLLBACK TO SAVEPOINT before_success");
+      if (changed && canAdvance && !cancelled && canAdvance() !== true) {
+        await client.query("ROLLBACK TO SAVEPOINT before_advance");
         changed = await apply(client, values[2], rows[0], cancel);
         cancelled = true;
       }
@@ -144,7 +144,8 @@ export function taskStore(pool: Pool) {
   return {
     createTask, getTask, createRun, getRun, getRequest,
     claim: (a: Attempt) => changeRun(a, { state: "running", attempt: a.attempt, sha: a.sha }),
-    retry: (a: Attempt) => changeRun(a, { state: "retryable", attempt: a.attempt, sha: a.sha }),
+    retry: (a: Attempt, canRetry?: () => boolean) =>
+      changeRun(a, { state: "retryable", attempt: a.attempt, sha: a.sha }, canRetry),
     cancelAttempt: (a: Attempt) => changeRun(a, { state: "cancelled", attempt: a.attempt, sha: a.sha }),
     cancel: (ref: RunRef) => changeRun(ref, { state: "cancelled" }),
     async finish(a: Attempt, outcome: Outcome, canSucceed?: () => boolean) {

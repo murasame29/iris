@@ -44,6 +44,28 @@ test("a lost commit acknowledgement cannot authorize an external launch", async 
   assert.equal(discarded, true);
 });
 
+test("a stopped retry rolls back the tentative failure and cancels the same attempt before commit", async () => {
+  const events: string[] = [];
+  const client = {
+    async query(sql: string, args: unknown[] = []) {
+      if (sql.includes("FOR UPDATE OF r")) events.push("lock");
+      else if (sql.startsWith("UPDATE iris_attempts")) {
+        assert.deepEqual([args[0], args[1], args[3]], [base.runId, base.attempt, base.sha]);
+        events.push("attempt " + args[2]);
+      } else if (sql.startsWith("UPDATE iris_runs")) events.push("run " + args[1]);
+      else events.push(sql);
+      return { rows: [{ state: "running", attempt: 0, baseSha: base.sha }], rowCount: 1 };
+    },
+    release() {},
+  };
+  const store = taskStore({ connect: async () => client } as unknown as Pool);
+  assert.equal(await store.retry(base, () => !events.includes("run retryable")), false);
+  assert.deepEqual(events, [
+    "BEGIN", "lock", "SAVEPOINT before_advance", "attempt failed", "run retryable",
+    "ROLLBACK TO SAVEPOINT before_advance", "attempt cancelled", "run cancelled", "COMMIT",
+  ]);
+});
+
 const url = process.env.IRIS_TEST_DATABASE_URL;
 test("PostgreSQL upgrade preserves unassigned Runs and restricts request reads to the owner",
   { skip: !url && "set IRIS_TEST_DATABASE_URL" }, async () => {
@@ -130,6 +152,7 @@ test("PostgreSQL persistence and concurrent workers", { skip: !url && "set IRIS_
         assert.equal(await db.retry(fix), true);
         assert.equal(await db.claim(last), true);
         assert.equal(await db.retry(last), false);
+        assert.equal(await db.retry(last, () => false), false);
         assert.equal(await db.finish(last, "succeeded"), true);
         assert.equal(await db.cancel(ref), false);
         assert.equal(await db.claim(last), false);
@@ -182,9 +205,9 @@ test("PostgreSQL persistence and concurrent workers", { skip: !url && "set IRIS_
       assert.equal((await db.getRun(next))?.state, "cancelled");
     });
 
-    await t.test("a stop while locking the Run or finishing the Attempt never commits success", async () => {
-      for (const lock of ["run", "attempt"]) {
-        const run = { ...base, runId: "late-" + lock };
+    await t.test("a stop while locking the Run or finishing the Attempt prevents success and retry", async () => {
+      for (const action of ["finish", "retry"]) for (const lock of ["run", "attempt"]) {
+        const run = { ...base, runId: "late-" + action + "-" + lock };
         const db = taskStore(setup);
         assert.equal(await db.createRun(run, run.sha), true);
         assert.equal(await db.claim(run), true);
@@ -198,7 +221,9 @@ test("PostgreSQL persistence and concurrent workers", { skip: !url && "set IRIS_
             : "SELECT pg_backend_pid() AS pid FROM iris_attempts WHERE run_id = $1 FOR UPDATE", [run.runId]);
           const stop = new AbortController();
           let checks = 0;
-          const pending = taskStore(worker).finish(run, "succeeded", () => { checks++; return !stop.signal.aborted; });
+          const store = taskStore(worker);
+          const guard = () => { checks++; return !stop.signal.aborted; };
+          const pending = action === "retry" ? store.retry(run, guard) : store.finish(run, "succeeded", guard);
           let blocked = false;
           const limit = Date.now() + 3000;
           while (!blocked && Date.now() < limit) {
@@ -213,6 +238,7 @@ test("PostgreSQL persistence and concurrent workers", { skip: !url && "set IRIS_
           assert.equal(blocked, true);
           assert.equal(checks, lock === "run" ? 1 : 2);
           assert.equal((await db.getRun(run))?.state, "cancelled");
+          assert.equal(await db.claim({ ...fix, runId: run.runId }), false);
           const result = await setup.query("SELECT outcome FROM iris_attempts WHERE run_id = $1", [run.runId]);
           assert.deepEqual(result.rows, [{ outcome: "cancelled" }]);
         } finally {

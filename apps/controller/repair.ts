@@ -58,12 +58,13 @@ export async function repair(ref: RunRef, options: RepairOptions): Promise<Resul
             async function current(s: AbortSignal) {
               const live = () => !s.aborted && Date.now() < deadline;
               try {
-                if (live() && await authorize(a, s) === true && live()) {
+                if (live() && await authorize(a, s) === true && live()
+                    && await options.current(a, uid, s) === true && live()) {
+                  // An API cancellation may commit while the Sandbox UID lookup is pending.
                   const row = await store.getRun(key);
                   if (row?.state === "running" && row.ownerId === ownerId && row.taskId === taskId
                       && row.runId === runId && row.attempt === a.attempt && row.sha === a.sha
-                      && row.baseSha === baseSha && row.harness === request.harness
-                      && live() && await options.current(a, uid, s) === true && live()) return true;
+                      && row.baseSha === baseSha && row.harness === request.harness && live()) return true;
                 }
               } catch { /* An unconfirmed identity cannot authorize further work. */ }
               stop.abort();

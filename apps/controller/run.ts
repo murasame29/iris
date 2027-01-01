@@ -127,15 +127,17 @@ export async function execute(input: Attempt, options: Options): Promise<Result>
       return "cleanup_failed";
     }
     if ((result && !await permitted()) || stopped()) return await cancel();
+    // The store evaluates the guard under the Run lock and again just before COMMIT.
+    const canAdvance = () => !stopped();
     if (result === "retry" && attempt < 2 && store.retry) {
-      return await store.retry(run) === true ? "retryable" : "failed";
+      if (await store.retry(run, canAdvance) === true) return "retryable";
+      return stopped() ? await cancel() : "failed";
     }
     if (result !== true) {
       await store.finish(run, "failed");
       return "failed";
     }
-    // The store evaluates the guard under the Run lock and again just before COMMIT.
-    const finished = await store.finish(run, "succeeded", () => !stopped());
+    const finished = await store.finish(run, "succeeded", canAdvance);
     if (finished === true) return "succeeded";
     return stopped() ? await cancel() : "failed";
   } catch {
