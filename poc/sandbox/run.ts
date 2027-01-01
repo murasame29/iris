@@ -12,16 +12,18 @@ import { kiroImage, kiroSandbox, namespace, networkPolicy, nodeImage, release, s
 
 const kiro = process.argv[3] === "--kiro";
 const codex = process.argv[3] === "--codex-local";
+const cancelCodex = codex && process.argv[4] === "--cancel";
 const gvisor = process.argv[3] === "--gvisor";
 const useCredits = kiro && process.argv[4] === "--kiro-included-credits";
 const cancel = useCredits && process.argv[5] === "--cancel-after-read";
 const flags = kiro ? ["--kind", "--kiro"] : ["--kind"];
 if (gvisor) flags.push("--gvisor");
 if (codex) flags.push("--codex-local");
+if (cancelCodex) flags.push("--cancel");
 if (useCredits) flags.push("--kiro-included-credits");
 if (cancel) flags.push("--cancel-after-read");
 assert.deepEqual(process.argv.slice(2), flags,
-  "usage: node poc/sandbox/run.ts --kind [--gvisor | --codex-local | --kiro [--kiro-included-credits [--cancel-after-read]]]");
+  "usage: node poc/sandbox/run.ts --kind [--gvisor | --codex-local [--cancel] | --kiro [--kiro-included-credits [--cancel-after-read]]]");
 const cluster = "iris-m0-" + randomBytes(6).toString("hex");
 const dir = mkdtempSync(join(tmpdir(), "iris-kind-"));
 const kubeconfig = join(dir, "config");
@@ -164,7 +166,7 @@ async function probeHarnessPod() {
       await checkCodex(inPod, ip, args => spawn("kubectl", [
         "--kubeconfig", kubeconfig, "--context", "kind-" + cluster, "-n", namespace,
         "exec", "-i", metadata.name, "--", ...args,
-      ], { env, stdio: "pipe" }));
+      ], { env, stdio: "pipe" }), undefined, cancelCodex);
     } else {
       await checkKiroPod(inPod, ip, cancel ? "cancel" : useCredits ? "repair" : "fixed");
     }

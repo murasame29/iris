@@ -4,13 +4,14 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { checkEgress, stageBinaries, type Inside } from "./kiro-pod.ts";
-import { prepareWorkspace, verifyWorkspace, writeSource } from "./kiro-fixture.ts";
+import { prepareWorkspace, readSource, verifyWorkspace, writeSource } from "./kiro-fixture.ts";
 
 const model = "qwen2.5vl:3b";
 const digest = "fb90415cde1ef08aa669ae74b082d49b158729b6db1ab183c941417d507e71a1";
 export const prompt = "Two addition tests failed. Correct only the arithmetic operator. Preserve all indentation and line breaks. Reply with just the complete JavaScript source, without Markdown, explanation or any tool calls. The client will run both tests.\nexport function add(a, b) {\n  return a - b;\n}\n";
 const endpoint = "http://127.0.0.1:11434";
-const fixed = prompt.slice(prompt.indexOf("export function")).replace("a - b", "a + b");
+const original = prompt.slice(prompt.indexOf("export function"));
+const fixed = original.replace("a - b", "a + b");
 
 export function exactEdit(text: unknown): string {
   if (typeof text === "string") {
@@ -77,14 +78,24 @@ export async function localInference(input: unknown, send = fetch) {
 // The Pod sees a one-shot loopback provider. The host owns the Ollama endpoint
 // and forwards only a fixed prompt; no arbitrary URL, headers, tools or files.
 export async function checkCodex(inside: Inside, ip: string, start: (args: string[]) => ChildProcessWithoutNullStreams,
-  gitea?: { acp: string }) {
-  if (gitea) checkEgress(inside, ip, 3000);
+  gitea?: { acp: string }, cancel = false) {
+  assert.ok(!(gitea && cancel));
+  if (gitea) checkEgress(inside, ip, 3000); // Repeat the control check for the E2E editor.
   checkEgress(inside, ip, gitea ? 3000 : 8080);
   await stageBinaries(inside, "codex", gitea?.acp);
   const base = prepareWorkspace(inside);
   console.log({ ...base, adapter: "codex-acp 2.16.1", codex: "0.178.0", model });
   const script = readFileSync(new URL("./codex-worker.mjs", import.meta.url), "utf8");
   const started = performance.now();
+  if (cancel) {
+    // No host provider is attached in this mode, even for unexpected Pod output.
+    const record = parse(inside(["node", "--input-type=module", "-e", script, "--", "--cancel"]));
+    assert.ok(record.event === "cancelled" && Number.isSafeInteger(record.rejected) && record.rejected >= 0);
+    assert.ok(readSource(inside) === original, "Unexpected edit after cancellation");
+    console.log({ protocol: 1, state: "cancelled", modelCalls: 0, prompts: 1, unchanged: true,
+      elapsedMs: Math.round(performance.now() - started) });
+    return;
+  }
   const worker = start(["node", "--input-type=module", "-e", script]);
   const closed = once(worker, "close");
   worker.stderr.resume();

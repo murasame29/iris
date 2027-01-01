@@ -48,6 +48,7 @@ test("a valid offline report proves both login gates, never a model call or a co
 test("the Pod runner rejects arbitrary Kubernetes contexts and unsolicited extra flags", () => {
   for (const flags of [["--kind", "--kiro", "--cancel-after-read"], ["--kind", "--kiro-included-credits"],
     ["--kind", "--kiro", "--kiro-included-credits", "--cancel-after-read", "other"],
+    ["--kind", "--codex-local", "--kiro-included-credits"], ["--kind", "--codex-local", "--cancel", "other"],
     ["--kind", "--kiro", "production"], ["--kiro"], ["--kind", "--kiro", "--model"]]) {
     const r = spawnSync(process.execPath, [join(import.meta.dirname, "../sandbox/run.ts"), ...flags],
       { env: { PATH: "" }, encoding: "utf8" });
