@@ -107,7 +107,7 @@ node poc/identity/run.ts --github --preflight
 node poc/identity/run.ts --github
 ```
 
-事前確認は成功時に api.github.com への GET 8 回。リダイレクトは拒否する。2 人の ID が異なること、[App のインストール一覧](https://docs.github.com/en/rest/apps/installations#list-app-installations-accessible-to-the-user-access-token) で対象組織の App が停止中でなく、対象が選択式で Contents を読めて書き込み権限がないことを確認する。一覧が 100 件を超えて全件を照合できない場合は中断する。B に見えるインストールがあれば App ID の一致も確認する。**B の一覧が空の場合は、両トークンが同じ App 由来かを発行元で確認する。** 一覧だけでは App が対象リポジトリのみに限定されていることも証明できない。
+事前確認は成功時に api.github.com への GET 8 回。リダイレクトは拒否する。2 人の ID が異なること、[App のインストール一覧](https://docs.github.com/en/rest/apps/installations#list-app-installations-accessible-to-the-user-access-token) で対象組織の App が停止中でなく、対象が選択式で Contents を読めて書き込み権限がないことを確認する。一覧が 100 件を超えて全件を照合できない場合は中断する。A の照会で対象組織とリポジトリの数値 ID を固定し、同名の作り直しを拒否する。B に見えるインストールがあれば App ID を照合し、対象組織が両者に見える場合は組織・インストールの ID、選択方式、Contents と Metadata の読み取り権限のみであることを照合する。**B の一覧が空の場合は、両トークンが同じ App 由来かを発行元で確認する。** 一覧だけでは App が対象リポジトリのみに限定されていることも証明できない。
 
 B にはリポジトリ自体が見えず、A は読み取り専用で[固定 SHA の add.js](https://docs.github.com/en/rest/repos/contents#get-repository-content) を取得でき、本文が共通 fixture と一致した場合に `--preflight` は `{"preflight":"passed"}` を出力する。B のメタデータ閲覧が可能な場合、トークンが期限切れの場合は中断する。
 

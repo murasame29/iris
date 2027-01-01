@@ -51,13 +51,13 @@ function offline(t: TestContext) {
 
 test("A and B confirm separately, observe GitHub polling delays and read only the pinned fixture", async t => {
   const { replies, calls, terminal } = offline(t);
-  const installation = { app_id: 42, account: { type: "Organization", login: "iris" },
+  const installation = { id: 41, app_id: 42, account: { id: 12, type: "Organization", login: "iris" },
     repository_selection: "selected", permissions: { contents: "read", metadata: "read" }, suspended_at: null };
   const apps = { total_count: 1, installations: [installation] };
   replies.push(challenge, { error: "authorization_pending" }, { error: "slow_down", interval: 12 },
     { error: "slow_down" }, access, { ...challenge, device_code: "e".repeat(40), user_code: "BBBB-2222" },
     { ...access, access_token: "ghu_dummy_B" }, { id: 1 }, { id: 2 }, apps, apps, new Response(null, { status: 404 }),
-    { id: 1 }, { private: true, full_name: repo, permissions: { pull: true, push: false } }, new Response(fixture));
+    { id: 1 }, { id: 13, owner: { id: 12 }, private: true, full_name: repo, permissions: { pull: true, push: false } }, new Response(fixture));
   const read = await deviceRead(repo, clientId);
   assert.match(terminal(), /A を入力[^]*AAAA-1111[^]*B を入力[^]*BBBB-2222/);
   assert.deepEqual(calls.map(c => c.at), [0, 5000, 10000, 22000, 39000, 39000, 44000]);

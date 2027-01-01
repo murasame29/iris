@@ -7,7 +7,7 @@ const settings = {
   repo: "example/fixture", ref: "a".repeat(40),
   users: { A: { id: "1", token: "ghu_dummy_a" }, B: { id: "2", token: "ghu_dummy_b" } },
 };
-const response = { private: true, full_name: settings.repo, permissions: { pull: true, push: false } };
+const response = { id: 100, owner: { id: 11 }, private: true, full_name: settings.repo, permissions: { pull: true, push: false } };
 const success = { ok: true, file: fixture } as const;
 const denied = { ok: false, reason: "no_access" } as const;
 
@@ -62,7 +62,7 @@ test("a slow success cannot re-open a task discarded by another request", async 
   assert.deepEqual(await pending, { ok: false, reason: "discarded" });
 });
 
-const install = { app_id: 10, account: { login: "example", type: "Organization" }, suspended_at: null,
+const install = { id: 42, app_id: 10, account: { id: 11, login: "example", type: "Organization" }, suspended_at: null,
   repository_selection: "selected", permissions: { contents: "read", metadata: "read" } };
 
 function setupReply(url: string, init: RequestInit) {
@@ -85,6 +85,7 @@ test("only the pinned add.js from the authenticated user's private fixture is re
   for (const [i, [, init]] of calls.entries()) {
     assert.equal(init.method, "GET");
     assert.equal(init.redirect, "error");
+    assert.equal(init.credentials, "omit");
     assert.equal(init.cache, "no-store");
     assert.equal(new Headers(init.headers).get("Authorization"), [1, 3].includes(i) ? "Bearer ghu_dummy_b" : "Bearer ghu_dummy_a");
   }
@@ -98,6 +99,48 @@ test("wrong account, token kind, ambiguous identity or floating ref fails closed
   assert.throws(() => github({ ...settings, repo: "../elsewhere" }));
   assert.throws(() => github({ ...settings, users: { ...settings.users, B: settings.users.A } }));
   assert.throws(() => github({ ...settings, users: { ...settings.users, A: { id: "1", token: "ghs_installation" } } }));
+});
+
+test("a runtime actor outside the A/B pair cannot select a credential", async () => {
+  let requests = 0;
+  const read = github(settings, async () => { requests++; throw Error(); });
+  assert.deepEqual(await read("other" as "A"), { ok: false, reason: "reauthenticate" });
+  assert.equal(requests, 0);
+});
+
+test("changing the caller's token after /user cannot switch the account used for a read", async () => {
+  const session = structuredClone(settings);
+  const tokens: string[] = [];
+  const read = github(session, async (url, init) => {
+    const setup = setupReply(url, init);
+    if (setup) return setup;
+    tokens.push(new Headers(init.headers).get("Authorization")!);
+    session.users.A.token = session.users.B.token;
+    return url.endsWith("/fixture") ? Response.json(response) : new Response(fixture);
+  });
+  assert.deepEqual(await read("A"), success);
+  assert.deepEqual(tokens, ["Bearer ghu_dummy_a", "Bearer ghu_dummy_a"]);
+});
+
+test("an organization or repository change under the same name discards stored results before fetching content", async () => {
+  for (const change of [{ id: 101 }, { id: undefined }, { owner: { id: 12 } }]) {
+    let contents = 0;
+    const read = github(settings, async (url, init) => {
+      const setup = setupReply(url, init);
+      if (setup) return setup;
+      if (url.endsWith("/fixture")) return Response.json(contents ? { ...response, ...change } : response);
+      contents++;
+      return new Response(fixture);
+    });
+    const audit: object[] = [];
+    const a = task("A", "one", read, e => audit.push(e));
+    assert.ok((await a.request("A", "fetch")).ok);
+    assert.deepEqual(await a.request("A", "diff"), { ok: false, reason: "unexpected_fixture" });
+    assert.deepEqual(await a.request("A", "logs"), { ok: false, reason: "discarded" });
+    assert.equal(contents, 1);
+    assert.deepEqual(audit.map(e => Reflect.get(e, "reason")), ["verified", "unexpected_fixture", "discarded"]);
+    assert.doesNotMatch(JSON.stringify(audit), /example|ghu_|return a/);
+  }
 });
 
 for (const [status, reason] of [[401, "reauthenticate"], [404, "unavailable"], [403, "unavailable"],

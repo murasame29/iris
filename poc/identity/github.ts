@@ -9,15 +9,26 @@ export type Failure = "no_access" | "reauthenticate" | "unavailable" | "unexpect
 export type ReadResult = { ok: true; file: string } | { ok: false; reason: Failure };
 export type Read = (actor: Actor) => Promise<ReadResult>;
 
+type User = { id: string; token: string };
+type Registration = { appId: number; installationId: number; repoId: number; ownerId: number };
 type Settings = {
   repo: string;
   ref: string;
-  users: Record<Actor, { id: string; token: string }>;
+  users: Record<Actor, User>;
 };
 type Send = (url: string, options: RequestInit) => Promise<Response>;
 type Denied = Extract<ReadResult, { ok: false }>;
 const unexpected = { ok: false, reason: "unexpected_fixture" } as const;
 const reauthenticate = { ok: false, reason: "reauthenticate" } as const;
+
+function validId(id: unknown): id is number {
+  return Number.isSafeInteger(id) && Number(id) > 0;
+}
+
+function readOnly(permissions?: Record<string, unknown>) {
+  return permissions?.pull === true && permissions.push === false
+    && !permissions.admin && !permissions.maintain && !permissions.triage;
+}
 
 function failure(status: number, resource = false): Denied {
   if (status === 401) return reauthenticate;
@@ -26,62 +37,112 @@ function failure(status: number, resource = false): Denied {
   return { ok: false, reason: "unavailable" };
 }
 
-// Never fall back to gh, an installation token, or the operator's credentials.
 export function github({ repo, ref, users }: Settings, send: Send = fetch): Read {
-  const ids = { A: users.A.id, B: users.B.id };
-  if (!/^[a-z\d-]+\/[a-z\d_][a-z\d._-]*$/i.test(repo) || !/^[a-f0-9]{40}$/.test(ref)
-      || (ids.A && ids.A === ids.B) || users.A.token === users.B.token
-      || ![users.A, users.B].every(u => (u.id === "" || /^[1-9]\d*$/.test(u.id))
-        && /^ghu_[a-zA-Z0-9_]+$/.test(u.token))) {
-    throw new Error("Check the private fixture repo, base SHA and both GitHub App test identities.");
-  }
+  return access(repo, ref, users.A, users.B, send);
+}
 
-  function get(actor: Actor, path: string, accept = "application/vnd.github+json") {
-    return send("https://api.github.com" + path, {
-      method: "GET", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5000),
-      headers: { Authorization: "Bearer " + users[actor].token, Accept: accept, "X-GitHub-Api-Version": "2026-03-10" },
+// One participating member. The owner's preflight pins IDs, never credentials.
+export function memberAccess(repo: string, expected: Registration, user: User, send: Send = fetch): Read {
+  const { appId, installationId, repoId, ownerId } = expected;
+  if (![appId, installationId, repoId, ownerId].every(validId)) throw Error("Invalid registration IDs");
+  return access(repo, fixtureSha, user, undefined, send, { appId, installationId, repoId, ownerId });
+}
+
+// Never fall back to gh, an installation token, or the operator's credentials.
+function access(repo: string, ref: string, a: User, b: User | undefined, send: Send, expected?: Registration): Read {
+  const actors: Actor[] = expected ? ["A"] : ["A", "B"];
+  const ids = { A: a.id, B: b?.id };
+  // Keep each /user check and the subsequent GETs on the same credentials,
+  // even if the caller reuses its settings for a new session.
+  const tokens = { A: a.token, B: b?.token };
+  if (typeof repo !== "string" || !/^[a-z\d-]+\/[a-z\d_][a-z\d._-]*$/i.test(repo) || !/^[a-f0-9]{40}$/.test(ref)
+      || (ids.A && ids.A === ids.B) || tokens.A === tokens.B
+      || !actors.every(actor => {
+        const id = ids[actor], token = tokens[actor];
+        return typeof id === "string" && (id === "" || /^[1-9]\d*$/.test(id))
+          && typeof token === "string" && /^ghu_[a-zA-Z0-9_]+$/.test(token);
+      })) {
+    throw new Error(expected ? "Check the private fixture and GitHub App member."
+      : "Check the private fixture repo, base SHA and both GitHub App test identities.");
+  }
+  const owner = repo.split("/")[0].toLowerCase();
+  let orgId: number | undefined;
+  let repoId = expected?.repoId;
+
+  async function get(actor: Actor, path: string, accept = "application/vnd.github+json") {
+    const response = await send("https://api.github.com" + path, {
+      method: "GET", redirect: "error", credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(5000),
+      headers: { Authorization: "Bearer " + tokens[actor], Accept: accept, "X-GitHub-Api-Version": "2026-03-10" },
     });
+    if (response.redirected) throw Error("Unexpected GitHub redirect");
+    return response;
   }
 
   async function identify(actor: Actor): Promise<Denied | undefined> {
     const me = await get(actor, "/user");
     if (me.status !== 200) return failure(me.status);
     const { id } = await me.json();
-    if (!Number.isSafeInteger(id) || id <= 0 || (ids[actor] && ids[actor] !== String(id))) return reauthenticate;
+    if (!validId(id) || id === expected?.ownerId || (ids[actor] && ids[actor] !== String(id))) return reauthenticate;
     ids[actor] = String(id);
     if (ids.A === ids.B) return reauthenticate;
   }
 
-  // One setup check per pair. Never use A's token to inspect B's repositories.
+  // One setup check per session. Never use A's token to inspect B's repositories.
   async function prerequisites(): Promise<Denied | undefined> {
-    const invalid = await identify("A") ?? await identify("B");
-    if (invalid) return invalid;
+    for (const actor of actors) {
+      const invalid = await identify(actor);
+      if (invalid) return invalid;
+    }
     let appId: number | undefined;
-    for (const actor of ["A", "B"] as const) {
+    let installationId: number | undefined;
+    for (const actor of actors) {
       const response = await get(actor, "/user/installations?per_page=100");
       if (response.status !== 200) return failure(response.status);
       const { installations, total_count } = await response.json();
-      if (!Array.isArray(installations) || installations.length !== total_count) return unexpected;
-      if (actor === "A") {
-        const owner = repo.split("/")[0].toLowerCase();
-        const matches = installations.filter(i => i.account?.login?.toLowerCase() === owner);
-        const app = matches[0];
-        if (matches.length !== 1 || app.account.type !== "Organization" || app.repository_selection !== "selected"
-            || app.suspended_at !== null || !Number.isSafeInteger(app.app_id) || app.app_id <= 0
-            || app.permissions?.contents !== "read" || app.permissions.metadata !== "read"
-            || Object.values(app.permissions).some(permission => permission !== "read")) return unexpected;
-        appId = app.app_id;
+      if (!Array.isArray(installations) || installations.length !== total_count || total_count > 100
+          || installations.some(i => !validId(i?.id) || !validId(i?.app_id))) return unexpected;
+      // An App can be installed in many organizations. B may see a different
+      // subset, but any shared target must be the exact same installation.
+      const matches = installations.filter(i => i.account?.login?.toLowerCase() === owner
+        || i.id === expected?.installationId || (actor === "B" && (i.id === installationId || i.account?.id === orgId)));
+      if (matches.length > 1 || (actor === "A" && !matches.length)) return unexpected;
+      const target = matches[0];
+      if (target) {
+        const account = target.account;
+        if (account?.type !== "Organization" || account.login?.toLowerCase() !== owner || !validId(account.id)
+            || target.repository_selection !== "selected" || target.suspended_at !== null
+            || target.permissions?.contents !== "read" || target.permissions.metadata !== "read"
+            || Object.keys(target.permissions).length !== 2) return unexpected;
+        if (actor === "A") {
+          appId = target.app_id;
+          installationId = target.id;
+          orgId = account.id;
+        } else if (installationId !== target.id || orgId !== account.id) return unexpected;
       } else if (total_count === 0) {
         console.warn("B の一覧は空です。同じ検証用 App で発行したトークンかは発行元で確認してください。");
       }
       if (installations.some(i => i.app_id !== appId)) return unexpected;
     }
+    if (expected) {
+      if (appId !== expected.appId || installationId !== expected.installationId) return unexpected;
+      const response = await get("A", "/user/installations/" + installationId + "/repositories?per_page=2");
+      if (response.status !== 200) return failure(response.status);
+      const { total_count, repositories } = await response.json();
+      if (total_count !== 1 || !Array.isArray(repositories) || repositories.length !== 1) return unexpected;
+      const target = repositories[0];
+      if (target?.id !== repoId || target.full_name?.toLowerCase() !== repo.toLowerCase()
+          || target.private !== true || (target.visibility !== undefined && target.visibility !== "private")
+          || (target.owner !== undefined && target.owner?.id !== orgId)
+          || (target.permissions !== undefined && !readOnly(target.permissions))) return unexpected;
+    }
   }
 
   let setup: Promise<Denied | undefined> | undefined;
   return async actor => {
+    if (actor !== "A" && actor !== "B") return reauthenticate;
+    if (actor === "B" && expected) return { ok: false, reason: "unavailable" };
     try {
-      // The first call verifies both accounts. Every later call revalidates its own actor.
+      // The first call verifies all participants. Later calls revalidate the current actor.
       const first = !setup;
       setup ??= prerequisites();
       const invalid = await setup ?? (first ? undefined : await identify(actor));
@@ -92,11 +153,12 @@ export function github({ repo, ref, users }: Settings, send: Send = fetch): Read
       // A metadata-visible B is not the required no-access user, even if Contents returns 404.
       if (actor === "B") return unexpected;
       const info = await response.json();
-      const permissions = info.permissions;
-      if (info.private !== true || (info.visibility !== undefined && info.visibility !== "private")
-          || info.full_name?.toLowerCase() !== repo.toLowerCase()
-          || permissions?.pull !== true || permissions.push !== false
-          || permissions.admin || permissions.maintain || permissions.triage) return unexpected;
+      // Recreating a repository under the same name must not authorize an
+      // existing task, even if the new repository reuses the fixture commit.
+      if (!validId(info.id) || (repoId !== undefined && info.id !== repoId) || info.owner?.id !== orgId
+          || info.private !== true || (info.visibility !== undefined && info.visibility !== "private")
+          || info.full_name?.toLowerCase() !== repo.toLowerCase() || !readOnly(info.permissions)) return unexpected;
+      repoId = info.id;
 
       const raw = await get(actor, path + "/contents/add.js?ref=" + ref, "application/vnd.github.raw+json");
       // A missing file alone does not establish removal of repository access.

@@ -7,9 +7,9 @@ import { test } from "node:test";
 import { fixture, fixtureSha, github } from "./github.ts";
 import { probeIdentity } from "./run.ts";
 
-const installation = { app_id: 7, account: { login: "example", type: "Organization" }, suspended_at: null,
+const installation = { id: 61, app_id: 7, account: { id: 8, login: "example", type: "Organization" }, suspended_at: null,
   repository_selection: "selected", permissions: { contents: "read", metadata: "read" } };
-const repository = { full_name: "example/private", private: true, permissions: { pull: true, push: false } };
+const repository = { id: 17, owner: { id: 8 }, full_name: "example/private", private: true, permissions: { pull: true, push: false } };
 const user = (token: string) => ({ token, id: "" });
 const settings = { repo: repository.full_name, ref: fixtureSha, users: { A: user("ghu_dummy_a"), B: user("ghu_dummy_b") } };
 const api = "https://api.github.com";
@@ -90,8 +90,41 @@ test("same user, suspended or overprivileged install, wrong App, and incomplete 
   }
 });
 
+test("multiple installations may differ by account, but a shared target must match for both users", async () => {
+  const other = { ...installation, id: 62, account: { ...installation.account, login: "elsewhere", id: 9 },
+    repository_selection: "all" };
+  const target = { ...installation, account: { ...installation.account, login: "Example" } };
+  const calls: string[] = [];
+  function preflight(b: object[]) {
+    calls.length = 0;
+    const read = github(settings, async (url, init) => {
+      const a = new Headers(init.headers).get("Authorization") === "Bearer ghu_dummy_a";
+      if (url === api + "/user") return Response.json({ id: a ? 1 : 2 });
+      if (url === installations) {
+        const list = a ? [other, installation] : b;
+        return Response.json({ total_count: list.length, installations: list });
+      }
+      calls.push((a ? "A" : "B") + (url === repo ? ":repo" : ":file"));
+      if (url === repo) return a ? Response.json(repository) : new Response(null, { status: 404 });
+      return new Response(fixture);
+    });
+    return probeIdentity(read, () => {});
+  }
+  for (const b of [[other], [target], [target, other]]) {
+    assert.deepEqual(await preflight(b), { preflight: "passed" });
+    assert.deepEqual(calls, ["B:repo", "A:repo", "A:file"]);
+  }
+  for (const b of [[target, target], [{ ...target, id: 63 }], [{ ...target, id: undefined }],
+    [{ ...target, account: { ...target.account, id: 10 } }], [{ ...target, account: other.account }],
+    [{ ...target, suspended_at: "date" }], [{ ...target, permissions: { ...target.permissions, issues: "read" } }],
+    [{ ...other, app_id: 99 }]]) {
+    await assert.rejects(preflight(b), /Check both identities/);
+    assert.deepEqual(calls, []);
+  }
+});
+
 test("HTTP revocation during a stream closes it and denies both stored outputs without another upstream read", async () => {
-  for (const scenario of ["revoked", "expired", "outage", "file lost", "account changed", "metadata visible", "timeout"]) {
+  for (const scenario of ["revoked", "expired", "outage", "file lost", "account changed", "metadata visible", "redirected", "timeout"]) {
     let confirmed = false, ms = 0, storedReads = 0;
     const audit: object[] = [];
     const read = github(settings, async (url, init) => {
@@ -104,6 +137,9 @@ test("HTTP revocation during a stream closes it and denies both stored outputs w
       if (url === repo) {
         if (!a && scenario !== "metadata visible") return new Response("", { status: 404 });
         if (confirmed && scenario === "outage") throw Error("dummy-secret");
+        if (confirmed && scenario === "redirected") {
+          return Object.defineProperty(new Response(null, { status: 404 }), "redirected", { value: true });
+        }
         if (confirmed && scenario === "revoked" && ms >= 2000) {
           storedReads++;
           return new Response("dummy-secret", { status: 404 });
