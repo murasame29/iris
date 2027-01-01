@@ -85,7 +85,7 @@ Deployment の起動前に、ServiceAccount と所属グループを指定して
 
 [追加のポリシー](workloads.ts) は API サーバーが認証した Controller の ServiceAccount 名を照合する。対象を Pod 名で絞ると、別名の Pod を作るだけで検査から外れてしまう。そこで、このアカウントが `iris-m0` で作成・更新するすべての Pod に対し、[CNI](../network/) が処理する `run-` 接頭辞と `role=run` を必須にした。管理者が直接作る疎通確認用 Pod は追加の検査の対象外で、前節の認証情報の制限は引き続き適用される。
 
-[固定テンプレート](resources.ts) から、用途別に許可するイメージのダイジェスト、Run ラベル、起動コマンド、readinessProbe のコマンドを取り出す。引数の追加、ライフサイクルフック、追加のプローブ、所定の HOME 以外の環境変数を拒否する。隔離テスト用のクラスタでは Run A・B の 2 通り、通し検証では編集用の 1 通りだけを許可する。
+[固定テンプレート](resources.ts) から、用途別に許可するイメージのダイジェスト、Run ラベル、起動コマンド、readinessProbe のコマンドを取り出す。引数の追加、ライフサイクルフック、追加のプローブ、所定の HOME 以外の環境変数を拒否する。隔離テスト用のクラスタでは Run A・B の 2 通り、通し検証では編集用の 1 通りだけを許可する。[Kiro 専用の検証](../harness/kiro-pod.md) では別のイメージと起動コマンドを 1 通りだけ許可する。
 
 RoleBinding の設定後、Deployment を起動する前に、管理者が `kubectl create --as` で Controller の ServiceAccount としてサーバー側の dry-run を行う。以下の 10 件はそれぞれ該当するポリシー名と拒否理由を照合する。
 

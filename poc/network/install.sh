@@ -5,7 +5,7 @@ cluster=${1:-}
 mode=${2:-}
 target=${3:-}
 [[ $# = 3 && $target =~ ^10\.244\.0\.([1-9][0-9]{0,2})$ && ${BASH_REMATCH[1]} -le 254 ]] || exit 2
-[[ $mode:$cluster =~ ^(ci:iris-gitea|test:iris-m0)-[a-f0-9]{12}$ ]] || exit 2
+[[ $mode:$cluster =~ ^(ci:iris-gitea|test:iris-m0|kiro:iris-m0)-[a-f0-9]{12}$ ]] || exit 2
 [[ -f ${KUBECONFIG:-} ]] || exit 2
 export DOCKER_HOST=unix:///var/run/docker.sock DOCKER_CONTEXT='' KIND_EXPERIMENTAL_PROVIDER=docker
 node=$cluster-control-plane

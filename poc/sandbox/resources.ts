@@ -21,7 +21,7 @@ export const networkPolicy = {
 };
 
 // The CNI sets the alias only after it has installed the Pod's network rules.
-export function networkGuard(profile: "iris-test" | "iris-editor") {
+export function networkGuard(profile: "iris-test" | "iris-editor" | "iris-kiro") {
   return `test "$(cat /sys/class/net/eth0/ifalias)" = ${profile} || { echo "Missing ${profile} network guard" >&2; exit 1; }`;
 }
 
@@ -104,4 +104,26 @@ export function editSandbox(deadline: Date) {
       }],
     } } },
   };
+}
+
+// Debian bookworm, linux/amd64. Kiro's locally installed executables are never in the image.
+export const kiroImage = "docker.io/library/node@sha256:cad9fdc84bf7bd827819f1f86f2b34290cf5e90abbedac56a157340c6f966d46";
+
+export function kiroSandbox(deadline: Date) {
+  const run = editSandbox(deadline);
+  const pod = run.spec.podTemplate.spec;
+  const container = pod.containers[0];
+  const guard = networkGuard("iris-kiro");
+  container.image = kiroImage;
+  container.command = ["sh", "-ec", `${guard}
+test "$(id -u)" = 10001
+test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token
+test ! -e /var/run/docker.sock
+umask 077
+mkdir /work/home /work/bin
+exec sleep 600`];
+  container.readinessProbe.exec.command = ["sh", "-ec", guard + "\ntest -d /work/bin && test -d /work/home"];
+  container.resources.limits = { cpu: "1", memory: "768Mi", "ephemeral-storage": "768Mi" };
+  pod.volumes[0].emptyDir.sizeLimit = "512Mi";
+  return run;
 }

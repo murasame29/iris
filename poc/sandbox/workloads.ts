@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
 import { controllerUser } from "./access.ts";
 import { binding, policy, type Kubectl } from "./admission.ts";
-import { editSandbox, namespace, sandbox } from "./resources.ts";
+import { editSandbox, kiroSandbox, namespace, sandbox } from "./resources.ts";
 
-export type Profile = "test" | "editor";
+export type Profile = "test" | "editor" | "kiro";
 const name = "iris-controller-workloads";
 
 function templates(profile: Profile) {
-  assert.ok(profile === "editor" || profile === "test");
+  assert.ok(profile === "editor" || profile === "test" || profile === "kiro");
   // Only the Pod template is used here. The Sandbox deadline is never submitted.
   const deadline = new Date(0);
-  const runs = profile === "editor" ? [editSandbox(deadline)]
+  const runs = profile === "kiro" ? [kiroSandbox(deadline)]
+    : profile === "editor" ? [editSandbox(deadline)]
     : [sandbox("run-a", deadline), sandbox("run-b", deadline)];
   return runs.map(run => run.spec.podTemplate);
 }
@@ -83,7 +84,8 @@ export function checkWorkloads(kubectl: Kubectl, profile: Profile) {
   changed({ image: "example.invalid/other:latest" }, 1);
   changed({ command: ["sh", "-ec", "exit 0"] }, 2);
   const other = templates(profile === "test" ? "editor" : "test")[0];
-  check(other, 2);
+  // Vary the command alone so an image rejection cannot mask the result.
+  changed({ command: other.spec.containers[0].command }, 2);
   const exec = { command: ["true"] };
   changed({ readinessProbe: { exec } }, 2);
   changed({ args: ["extra"] }, 3);

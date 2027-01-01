@@ -1,4 +1,5 @@
 import { controllerManifest, installController } from "./install.ts";
+import { checkKiroPod } from "../harness/kiro-pod.ts";
 import { startupProbe } from "../network/startup.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -6,9 +7,10 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { namespace, networkPolicy, nodeImage, release, sandbox, target, type Run } from "./resources.ts";
+import { kiroImage, kiroSandbox, namespace, networkPolicy, nodeImage, release, sandbox, target, type Run } from "./resources.ts";
 
-assert.deepEqual(process.argv.slice(2), ["--kind"], "usage: node poc/sandbox/run.ts --kind");
+const kiro = process.argv[3] === "--kiro";
+assert.deepEqual(process.argv.slice(2), kiro ? ["--kind", "--kiro"] : ["--kind"], "usage: node poc/sandbox/run.ts --kind [--kiro]");
 const cluster = "iris-m0-" + randomBytes(6).toString("hex");
 const dir = mkdtempSync(join(tmpdir(), "iris-kind-"));
 const kubeconfig = join(dir, "config");
@@ -110,6 +112,41 @@ function probe() {
   assert.equal(k("get", "sandboxes,pvc,services", "-o", "name"), "");
 }
 
+async function probeKiroPod() {
+  create(target("blocked"));
+  k("wait", "--for=condition=Ready", "pod/blocked", "--timeout=120s");
+  const ip = k("get", "pod", "blocked", "-o", "jsonpath={.status.podIP}");
+  assert.match(ip, /^10\.244\.0\.\d{1,3}$/);
+  const control = () => assert.equal(inside("blocked", "wget", "-qO-", "-T", "3", "http://" + ip + ":8080/"), "blocked");
+  control();
+  exec("bash", [join(import.meta.dirname, "../network/install.sh"), cluster, "kiro", ip]);
+  create({ ...networkPolicy, spec: { ...networkPolicy.spec, egress: [] } });
+  create(kiroSandbox(new Date(Date.now() + 600_000)));
+  try {
+    k("wait", "--for=condition=Ready", "sandbox/run-a", "--timeout=180s");
+    const items = JSON.parse(k("get", "pods", "-l", "run=run-a", "-o", "json")).items;
+    assert.equal(items.length, 1);
+    const { metadata, spec, status } = items[0];
+    assert.match(metadata.name, /^run-[a-z0-9-]+$/);
+    assert.equal(spec.containers[0].image, kiroImage);
+    assert.equal(status.containerStatuses[0].restartCount, 0);
+    const inPod = (args: string[], input?: string | number) => execFileSync("kubectl", [
+      "--kubeconfig", kubeconfig, "--context", "kind-" + cluster, "-n", namespace,
+      "exec", ...(input === undefined ? [] : ["-i"]), metadata.name, "--", ...args,
+    ], { env, timeout: 120_000, maxBuffer: 256 * 1024, encoding: "utf8",
+      stdio: [typeof input === "number" ? input : "pipe", "pipe", "pipe"],
+      input: typeof input === "string" ? input : undefined });
+    console.log({ pod: metadata.name, uid: metadata.uid, image: spec.containers[0].image });
+    await checkKiroPod(inPod, ip);
+    control();
+  } finally {
+    k("delete", "sandbox/run-a", "--cascade=foreground", "--wait", "--timeout=60s");
+    assert.equal(k("get", "pods", "-l", "run=run-a", "-o", "name"), "");
+    assert.equal(k("get", "sandboxes,pvc,services", "-o", "name"), "");
+    console.log("Kiro Sandbox reclaimed");
+  }
+}
+
 let started = false;
 try {
   const version = exec("kind", ["version"]).trim();
@@ -122,8 +159,9 @@ try {
   kubectl(["-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=60s"]);
   console.log(kubectl(["get", "nodes", "-o", "wide"]));
   console.log(kubectl(["-n", "kube-system", "get", "ds", "kindnet", "-o", "jsonpath={.spec.template.spec.containers[*].image}"]));
-  installController(kubectl, manifest, "test");
-  probe();
+  installController(kubectl, manifest, kiro ? "kiro" : "test");
+  if (kiro) await probeKiroPod();
+  else probe();
 } catch (error) {
   if (started) {
     try { console.error(k("get", "sandboxes,pods,pvc,services,networkpolicies", "-o", "wide")); }

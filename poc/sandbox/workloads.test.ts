@@ -5,8 +5,10 @@ import { policy } from "./admission.ts";
 import { namespace, networkGuard } from "./resources.ts";
 import { checkWorkloads, installWorkloads, workloadPolicy, type Profile } from "./workloads.ts";
 
+const profiles = ["editor", "test", "kiro"] as const;
+
 test("workload checks select the controller identity, including requests for Pods outside the CNI prefix", () => {
-  for (const profile of ["editor", "test"] as const) {
+  for (const profile of profiles) {
     const resources: { metadata: { name: string }; spec: typeof policy.spec & { policyName: string } }[] = [];
     installWorkloads((args, input) => {
       assert.deepEqual(args, ["create", "-f", "-"]);
@@ -24,16 +26,18 @@ test("workload checks select the controller identity, including requests for Pod
     assert.match(validations[0].expression, /name\.startsWith\('run-'\)/);
     assert.match(validations[1].expression, /@sha256:[0-9a-f]{64}/);
     assert.ok(validations[2].expression.includes("iris-" + profile));
-    assert.ok(!validations[2].expression.includes(profile === "test" ? "iris-editor" : "iris-test"));
+    for (const other of profiles) {
+      if (other !== profile) assert.ok(!validations[2].expression.includes("iris-" + other));
+    }
   }
   assert.throws(() => workloadPolicy("other" as Profile));
 });
 
 test("every approved template and ten distinct denials are checked as the controller without persisting Pods", () => {
-  for (const profile of ["editor", "test"] as const) {
+  for (const profile of profiles) {
     const rule = workloadPolicy(profile);
     const reasons = [0, 1, 2, 2, 2, 3, 3, 3, 3, 4];
-    let accepted = profile === "editor" ? 1 : 2;
+    let accepted = profile === "test" ? 2 : 1;
     const requests = new Set<string>();
     checkWorkloads((args, input, capture) => {
       assert.deepEqual(args, ["create", "--dry-run=server", "--as=" + controllerUser, "-f", "-"]);
@@ -43,7 +47,7 @@ test("every approved template and ten distinct denials are checked as the contro
       const pod = JSON.parse(input);
       assert.equal(pod.metadata.namespace, namespace);
       if (accepted > 0) {
-        assert.ok(pod.spec.containers[0].command[2].startsWith(networkGuard(profile === "editor" ? "iris-editor" : "iris-test")));
+        assert.ok(pod.spec.containers[0].command[2].startsWith(networkGuard(`iris-${profile}`)));
         accepted--;
         return "";
       }

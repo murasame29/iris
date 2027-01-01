@@ -25,7 +25,7 @@ npm run poc:ci
 | [#2 本人権限](poc/identity/) | 疑似 ID による所有者の検査、失効後の配信停止・差分破棄、照会失敗時の拒否 | 検証用 GitHub App と 2 人の実アカウントでの権限剥奪 |
 | [#3 Agent Sandbox](poc/sandbox/) | kind で [起動前の通信制御](poc/network/) と 2 Run の作業領域の分離を確認。正常終了・キャンセル・期限切れの回収、[Controller の権限、イメージと起動コマンドの制限](poc/sandbox/#controller-に付与する権限) を実測 | 本番候補の CNI とランタイムでの分離、許可するテンプレートの運用方法 |
 | [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) で失敗→修正→成功。ローカルで 0 件・スキップ・古い SHA・ワークフロー改変の拒否、修正 SHA からの復元 | [互換性比較](poc/gitea/compatibility.md) で残った成果物の権限・破棄と GitHub 側での実測 |
-| [#5 ハーネス](poc/harness/) | Codex ACP v1 初期化、[Kiro Crew の実行計画](poc/harness/crew-plan.md)、[Kiro CLI の実モデルで修正案と中止応答を確認](poc/harness/kiro.md) | 3 経路を同一タスクで実測 |
+| [#5 ハーネス](poc/harness/) | [Kiro CLI の Pod 内起動と未ログイン時の挙動](poc/harness/kiro-pod.md)、Codex ACP v1 初期化、[Kiro Crew の実行計画](poc/harness/crew-plan.md)、[Kiro CLI の実モデルで修正案と中止応答を確認](poc/harness/kiro.md) | 3 経路を同一タスクで実測 |
 | [#6 通し検証](poc/e2e/) | Kiro CLI と固定処理で CI 失敗から修正、再テスト、Sandbox 回収、差分復元まで確認。固定処理でキャンセルと上限停止も確認 | GitHub App の実認証と Sandbox 内での 3 種のハーネス実行 |
 | [#7 設計判断](docs/adr/0001-m0.md) | 構成案と再検討条件を記録 | #2〜#6 の結果に基づく採否と M1 着手の判断 |
 
