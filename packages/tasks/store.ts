@@ -1,11 +1,15 @@
 import type { Pool, PoolClient } from "pg";
+import { isHarnessId, isHarnessRequest, type HarnessId, type HarnessRequest } from "../harness/index.ts";
 
 export type TaskRef = { ownerId: string; taskId: string };
 export type RunRef = TaskRef & { runId: string };
 export type Attempt = RunRef & { attempt: number; sha: string };
 type Outcome = "succeeded" | "failed";
 type State = "queued" | "running" | "retryable" | Outcome | "cancelled";
-export type Run = RunRef & { baseSha: string; state: State; attempt: number | null; sha: string | null };
+export type RunRequest = HarnessRequest;
+export type Run = RunRef & {
+  baseSha: string; state: State; attempt: number | null; sha: string | null; harness?: HarnessId;
+};
 
 type Change = { state: "cancelled" }
   | { state: "running" | "retryable" | Outcome | "cancelled"; attempt: number; sha: string };
@@ -67,24 +71,38 @@ export function taskStore(pool: Pool) {
     return result.rows[0];
   }
 
-  async function createRun(ref: RunRef, baseSha: string) {
+  async function createRun(ref: RunRef, baseSha: string, request?: RunRequest) {
     const values = key(ref);
-    if (!values.every(id) || !commit(baseSha)) return false;
+    if (!values.every(id) || !commit(baseSha) || (request !== undefined && !isHarnessRequest(request))) return false;
     const result = await pool.query(
-      `INSERT INTO iris_runs (id, task_id, base_sha)
-       SELECT $3, id, $4 FROM iris_tasks WHERE owner_id = $1 AND id = $2 ON CONFLICT DO NOTHING`,
-      [...values, baseSha]);
+      `INSERT INTO iris_runs (id, task_id, base_sha, harness, instruction)
+       SELECT $3, id, $4, $5, $6 FROM iris_tasks WHERE owner_id = $1 AND id = $2 ON CONFLICT DO NOTHING`,
+      [...values, baseSha, request?.harness ?? null, request?.instruction ?? null]);
     return result.rowCount === 1;
+  }
+
+  async function getRequest(ref: RunRef): Promise<RunRequest | undefined> {
+    const values = key(ref);
+    if (!values.every(id)) return;
+    const { rows } = await pool.query(
+      `SELECT r.harness, r.instruction ${owned} AND r.harness IS NOT NULL`, values);
+    if (!rows[0]) return;
+    if (!isHarnessRequest(rows[0])) throw Error("Invalid stored Run request");
+    return rows[0];
   }
 
   async function getRun(ref: RunRef): Promise<Run | undefined> {
     const values = key(ref);
     if (!values.every(id)) return;
-    const result = await pool.query<Run>(
+    const result = await pool.query<Omit<Run, "harness"> & { harness: string | null }>(
       `SELECT t.owner_id AS "ownerId", t.id AS "taskId", r.id AS "runId", r.base_sha AS "baseSha",
-         r.state, r.attempt,
+         r.state, r.attempt, r.harness,
          (SELECT sha FROM iris_attempts WHERE run_id = r.id AND attempt = r.attempt) AS sha ${owned}`, values);
-    return result.rows[0];
+    if (!result.rows[0]) return;
+    const { harness, ...run } = result.rows[0];
+    if (harness === null) return run;
+    if (!isHarnessId(harness)) throw Error("Invalid stored harness");
+    return { ...run, harness };
   }
 
   async function changeRun(ref: RunRef, change: Change, canSucceed?: () => boolean) {
@@ -124,7 +142,7 @@ export function taskStore(pool: Pool) {
   }
 
   return {
-    createTask, getTask, createRun, getRun,
+    createTask, getTask, createRun, getRun, getRequest,
     claim: (a: Attempt) => changeRun(a, { state: "running", attempt: a.attempt, sha: a.sha }),
     retry: (a: Attempt) => changeRun(a, { state: "retryable", attempt: a.attempt, sha: a.sha }),
     cancelAttempt: (a: Attempt) => changeRun(a, { state: "cancelled", attempt: a.attempt, sha: a.sha }),

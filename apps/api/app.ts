@@ -1,14 +1,16 @@
 import { Hono } from "hono";
 import { runEvents } from "./events.ts";
+import { isHarnessId, isHarnessRequest, type HarnessId, type HarnessRequest } from "../../packages/harness/index.ts";
 import type { taskStore, TaskRef, RunRef } from "../../packages/tasks/store.ts";
 
 type Store = Pick<ReturnType<typeof taskStore>, "createTask" | "getTask" | "createRun" | "getRun" | "cancel">;
 type Check = (TaskRef & { operation: "createTask" | "getTask" })
-  | (RunRef & { operation: "createRun"; baseSha: string })
+  | (RunRef & { operation: "createRun"; baseSha: string; harness?: HarnessId })
   | (RunRef & { operation: "getRun" | "cancel" });
 
 export type Options = {
   ownerId: string;
+  enabledHarnesses?: readonly HarnessId[];
   store: Store;
   authenticate(request: Request): Promise<string | undefined>;
   authorize(check: Check): Promise<boolean>;
@@ -19,10 +21,10 @@ const commit = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{
 const states = new Set(["queued", "running", "retryable", "succeeded", "failed", "cancelled"]);
 
 // Limit bytes actually read, including requests with no Content-Length.
-async function body(request: Request, keys: string[]): Promise<Record<string, unknown> | undefined> {
+async function body(request: Request, keys: string[], extra?: string[]): Promise<Record<string, unknown> | undefined> {
   if (!request.body || !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(request.headers.get("content-type") ?? "")) return;
   const reader = request.body.getReader();
-  const data = new Uint8Array(1024);
+  const data = new Uint8Array(extra ? 16_384 : 1024);
   let size = 0;
   try {
     for (;;) {
@@ -36,8 +38,11 @@ async function body(request: Request, keys: string[]): Promise<Record<string, un
       size += value.length;
     }
     const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data.subarray(0, size)));
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        && Object.keys(parsed).length === keys.length && keys.every(key => Object.hasOwn(parsed, key))) return parsed;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
+        || !keys.every(key => Object.hasOwn(parsed, key))) return;
+    const count = Object.keys(parsed).length;
+    if (count === keys.length && size <= 1024) return parsed;
+    if (extra && count === keys.length + extra.length && extra.every(key => Object.hasOwn(parsed, key))) return parsed;
   } catch {
     return;
   } finally {
@@ -45,10 +50,12 @@ async function body(request: Request, keys: string[]): Promise<Record<string, un
   }
 }
 
-export function createApp({ ownerId, store, authenticate, authorize }: Options) {
-  if (!id(ownerId) || typeof authenticate !== "function" || typeof authorize !== "function") {
+export function createApp({ ownerId, store, authenticate, authorize, enabledHarnesses = [] }: Options) {
+  if (!id(ownerId) || typeof authenticate !== "function" || typeof authorize !== "function"
+      || !Array.isArray(enabledHarnesses) || !enabledHarnesses.every(isHarnessId)) {
     throw new Error("Invalid API configuration");
   }
+  const enabled = new Set(enabledHarnesses);
   const app = new Hono();
   const events = runEvents();
 
@@ -67,10 +74,11 @@ export function createApp({ ownerId, store, authenticate, authorize }: Options) 
     const run = await store.getRun(ref);
     const { ownerId, taskId, runId } = ref;
     if (run?.ownerId !== ownerId || run.taskId !== taskId || run.runId !== runId) return;
-    const { baseSha, state, attempt, sha } = run;
-    if (!commit(baseSha) || !states.has(state) || (attempt !== null && ![0, 1, 2].includes(attempt))
+    const { baseSha, state, attempt, sha, harness } = run;
+    if (!commit(baseSha) || !states.has(state) || (harness !== undefined && !isHarnessId(harness))
+        || (attempt !== null && ![0, 1, 2].includes(attempt))
         || (sha !== null && !commit(sha))) throw new Error("Invalid Run");
-    return { taskId, runId, baseSha, state, attempt, sha };
+    return { taskId, runId, baseSha, state, attempt, sha, harness };
   }
 
   app.onError((_error, c) => c.json({ error: "unavailable" }, 503));
@@ -118,12 +126,23 @@ export function createApp({ ownerId, store, authenticate, authorize }: Options) 
 
   app.post("/tasks/:taskId/runs", async c => {
     const taskId = c.req.param("taskId");
-    const { runId, baseSha } = await body(c.req.raw, ["runId", "baseSha"]) ?? {};
+    const payload = await body(c.req.raw, ["runId", "baseSha"], ["harness", "instruction"]);
+    if (!payload) return c.json({ error: "invalid" }, 400);
+    const { runId, baseSha, ...selection } = payload;
     if (!id(taskId) || !id(runId) || !commit(baseSha)) return c.json({ error: "invalid" }, 400);
+    let request: HarnessRequest | undefined;
+    if (Object.hasOwn(selection, "harness")) {
+      if (!isHarnessRequest(selection)) return c.json({ error: "invalid" }, 400);
+      if (!enabled.has(selection.harness)) return c.json({ error: "forbidden" }, 403);
+      request = selection;
+    }
     const ref = { ownerId, taskId, runId };
-    if (await authorize({ operation: "createRun", ...ref, baseSha }) !== true) return c.json({ error: "forbidden" }, 403);
-    if (!await store.createRun(ref, baseSha)) return c.json({ error: "conflict" }, 409);
-    return c.json({ taskId, runId, baseSha }, 201);
+    const metadata = request ? { harness: request.harness } : {};
+    if (await authorize({ operation: "createRun", ...ref, baseSha, ...metadata }) !== true) {
+      return c.json({ error: "forbidden" }, 403);
+    }
+    if (!await store.createRun(ref, baseSha, request)) return c.json({ error: "conflict" }, 409);
+    return c.json({ taskId, runId, baseSha, ...metadata }, 201);
   });
 
   app.get("/tasks/:taskId/runs/:runId", async c => {

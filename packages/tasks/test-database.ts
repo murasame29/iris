@@ -3,7 +3,10 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 
-export async function withTestDatabase<T>(test: (pool: Pool, connect: () => Pool) => Promise<T>) {
+export async function withTestDatabase<T>(
+  test: (pool: Pool, connect: () => Pool) => Promise<T>,
+  seedLegacy?: (pool: Pool) => Promise<void>,
+) {
   const url = process.env.IRIS_TEST_DATABASE_URL;
   if (!url || !URL.canParse(url)) throw Error("Expected a local PostgreSQL test URL");
   const parsed = new URL(url);
@@ -20,6 +23,8 @@ export async function withTestDatabase<T>(test: (pool: Pool, connect: () => Pool
     try {
       assert.equal((await setup.query("SELECT current_schema() AS name")).rows[0].name, schema);
       await setup.query(await readFile(new URL("./001_tasks.sql", import.meta.url), "utf8"));
+      await seedLegacy?.(setup);
+      await setup.query(await readFile(new URL("./002_run_requests.sql", import.meta.url), "utf8"));
       return await test(setup, connect);
     } finally {
       await setup.query("DROP SCHEMA " + schema + " CASCADE");

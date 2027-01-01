@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { withTestDatabase } from "./test-database.ts";
 import { test } from "node:test";
 import type { Pool } from "pg";
-import { taskStore } from "./store.ts";
+import { taskStore, type RunRequest } from "./store.ts";
 
 const ref = { ownerId: "1001", taskId: "task-a", runId: "run-a" };
 const base = { ...ref, attempt: 0, sha: "a".repeat(40) };
@@ -15,6 +15,12 @@ test("invalid keys, SHA, attempt and outcome never reach PostgreSQL", async () =
   assert.equal(await store.getTask(ref.ownerId, "../other"), undefined);
   assert.equal(await store.getRun({ ...ref, runId: "a".repeat(129) }), undefined);
   assert.equal(await store.createRun(ref, "main"), false);
+  assert.equal(await store.getRequest({ ...ref, ownerId: "" }), undefined);
+  for (const invalid of [null, {}, { harness: "codex-acp" }, { instruction: "fix" },
+    { harness: "unknown", instruction: "fix" }, { harness: "kiro-cli", instruction: "  " },
+    { harness: "kiro-crew", instruction: "x".repeat(8193) }, { harness: "kiro-cli", instruction: "fix", model: "x" }]) {
+    assert.equal(await store.createRun(ref, base.sha, invalid as RunRequest), false);
+  }
   assert.equal(await store.cancel({ ...ref, taskId: "\0" }), false);
   for (const attempt of [-1, 0.5, 3, NaN, Infinity]) {
     assert.equal(await store.claim({ ...base, attempt }), false);
@@ -39,6 +45,42 @@ test("a lost commit acknowledgement cannot authorize an external launch", async 
 });
 
 const url = process.env.IRIS_TEST_DATABASE_URL;
+test("PostgreSQL upgrade preserves unassigned Runs and restricts request reads to the owner",
+  { skip: !url && "set IRIS_TEST_DATABASE_URL" }, async () => {
+    await withTestDatabase(async (pool, connect) => {
+      const db = taskStore(pool);
+      const old = { ...ref, baseSha: base.sha, state: "queued", attempt: null, sha: null };
+      assert.deepEqual(await db.getRun(ref), old);
+      assert.equal(await db.getRequest(ref), undefined);
+      const selected = { ...ref, runId: "run-selected" };
+      const other = { ...selected, ownerId: "1002" };
+      const request = { harness: "kiro-cli", instruction: "  加算を直す。\n" } as const;
+      assert.equal(await db.createRun(other, base.sha, request), false);
+      assert.equal(await db.createRun(selected, base.sha, request), true);
+      assert.equal(await db.createRun(selected, base.sha, { ...request, instruction: "overwritten" }), false);
+      const fresh = connect();
+      try {
+        const reader = taskStore(fresh);
+        assert.deepEqual(await reader.getRun(selected), { ...old, ...selected, harness: request.harness });
+        assert.deepEqual(await reader.getRequest(selected), request);
+        assert.equal(await reader.getRequest(other), undefined);
+        assert.equal(await reader.getRequest({ ...selected, taskId: "task-b" }), undefined);
+      } finally {
+        await fresh.end();
+      }
+      for (const [harness, instruction] of [[null, "fix"], ["kiro-cli", null], ["unknown", "fix"],
+        ["kiro-crew", "  "], ["codex-acp", "猫".repeat(2731)]]) {
+        await assert.rejects(pool.query("UPDATE iris_runs SET harness = $1, instruction = $2 WHERE id = $3",
+          [harness, instruction, ref.runId]), { code: "23514" });
+      }
+      assert.equal(await db.getRequest(ref), undefined);
+    }, async legacy => {
+      await legacy.query("INSERT INTO iris_tasks (id, owner_id) VALUES ($1, $2)", [ref.taskId, ref.ownerId]);
+      await legacy.query("INSERT INTO iris_runs (id, task_id, base_sha) VALUES ($1, $2, $3)",
+        [ref.runId, ref.taskId, base.sha]);
+    });
+  });
+
 test("PostgreSQL persistence and concurrent workers", { skip: !url && "set IRIS_TEST_DATABASE_URL" }, async t => {
   await withTestDatabase(async (setup, connect) => {
     await t.test("owner checks cover Task, Run and every transition", async () => {

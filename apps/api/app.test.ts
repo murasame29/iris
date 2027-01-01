@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createApp, type Options } from "./app.ts";
-import type { Run, TaskRef } from "../../packages/tasks/store.ts";
+import type { Run, RunRequest, TaskRef } from "../../packages/tasks/store.ts";
 
 const ownerId = "user-A";
 const taskId = "task.1";
@@ -17,7 +17,8 @@ function post(value: unknown) {
   return { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value) };
 }
 
-function setup() {
+function setup(enabledHarnesses?: Options["enabledHarnesses"]) {
+  const requests: RunRequest[] = [];
   let saved: TaskRef | undefined;
   let current: Run | undefined;
   const checks: Parameters<Options["authorize"]>[0][] = [];
@@ -31,9 +32,13 @@ function setup() {
     async getTask(ownerId, taskId) {
       if (saved?.ownerId === ownerId && saved.taskId === taskId) return { ...saved, secret };
     },
-    async createRun(ref, baseSha) {
+    async createRun(ref, baseSha, request) {
       if (current || saved?.ownerId !== ref.ownerId || saved.taskId !== ref.taskId) return false;
       current = { ...ref, baseSha, state: "queued", attempt: null, sha: null };
+      if (request) {
+        requests.push(request);
+        current.harness = request.harness;
+      }
       return true;
     },
     async getRun(ref) {
@@ -49,11 +54,11 @@ function setup() {
     },
   };
   const options: Options = {
-    store, ownerId,
+    store, ownerId, enabledHarnesses,
     async authenticate() { access.reads++; return access.actor; },
     async authorize(check) { checks.push(check); return access.allowed; },
   };
-  return { app: createApp(options), options, access, checks, store };
+  return { app: createApp(options), options, access, checks, store, requests };
 }
 
 test("authenticate and reauthorize each operation, expose only public fields, reject duplicate writes", async () => {
@@ -78,6 +83,62 @@ test("authenticate and reauthorize each operation, expose only public fields, re
     ["createTask", "createTask", "getTask", "createRun", "createRun", "getRun", "cancel", "cancel", "getRun"]);
   assert.deepEqual(checks[3], { operation: "createRun", ownerId, taskId, runId, baseSha });
   assert.deepEqual(checks[6], { operation: "cancel", ownerId, taskId, runId });
+});
+
+test("a selected harness is public but the instruction stays out of authorization, JSON and SSE", async () => {
+  for (const harness of ["codex-acp", "kiro-cli", "kiro-crew"] as const) {
+    const { app, checks, requests, store } = setup([harness]);
+    await app.request("/tasks", post({ taskId }));
+    const instruction = "猫".repeat(2730) + "!!"; // Exactly 8192 UTF-8 bytes.
+    const selected = { runId, baseSha, harness };
+    const created = await app.request(runs, post({ ...selected, instruction }));
+    assert.equal(created.status, 201);
+    assert.deepEqual(await created.json(), { taskId, ...selected });
+    assert.deepEqual(checks.at(-1), { operation: "createRun", ownerId, taskId, ...selected });
+    assert.deepEqual(requests, [{ harness, instruction }]);
+    // Even a store accidentally returning the private column must not disclose it.
+    const getRun = store.getRun;
+    store.getRun = async ref => ({ ...(await getRun(ref))!, instruction });
+    assert.deepEqual(await (await app.request(run)).json(),
+      { taskId, ...selected, state: "queued", attempt: null, sha: null });
+    const events = await app.request(run + "/events");
+    const reader = events.body!.getReader();
+    try {
+      assert.equal(new TextDecoder().decode((await reader.read()).value),
+        'data: {"state":"queued","attempt":null,"sha":null}\n\n');
+    } finally { await reader.cancel(); }
+    assert.ok(!JSON.stringify(checks).includes(instruction));
+  }
+});
+
+test("model selection requires an explicit permitted pair and cannot smuggle execution settings", async () => {
+  const valid = { runId, baseSha, harness: "codex-acp", instruction: "Fix it" };
+  const { app, checks, options, requests, access } = setup(["codex-acp"]);
+  for (const bad of [null, "codex-acp", ["unknown"]]) {
+    assert.throws(() => createApp({ ...options, enabledHarnesses: bad } as Options), /configuration/);
+  }
+  for (const fields of [
+    { harness: valid.harness }, { instruction: valid.instruction }, { ...valid, harness: "unknown" },
+    { ...valid, harness: "" }, { ...valid, harness: null }, { ...valid, command: "ls" }, { ...valid, billing: "included" },
+    ...["", "  \t \n", "a\0b", String.fromCharCode(0xd800), "猫".repeat(2731), false, null, {}]
+      .map(instruction => ({ harness: valid.harness, instruction })),
+  ]) {
+    assert.equal((await app.request(runs, post({ runId, baseSha, ...fields }))).status, 400);
+  }
+  for (const [request, size] of [[valid, 16_384], [{ runId, baseSha }, 1024]] as const) {
+    const init = post(request);
+    assert.equal((await app.request(runs, { ...init, body: " ".repeat(size) + init.body })).status, 400);
+  }
+  assert.equal((await setup().app.request(runs, post(valid))).status, 403);
+  assert.equal((await app.request(runs, post({ ...valid, harness: "kiro-crew" }))).status, 403);
+  assert.deepEqual(checks, []);
+  await app.request("/tasks", post({ taskId }));
+  access.actor = "user-B";
+  assert.equal((await app.request(runs, post(valid))).status, 403);
+  access.actor = ownerId;
+  access.allowed = false;
+  assert.equal((await app.request(runs, post(valid))).status, 403);
+  assert.deepEqual(requests, []);
 });
 
 test("no anonymous fallback, spoofed identity or access after revocation", async () => {
@@ -166,4 +227,9 @@ test("malformed Run values cannot be used to disclose arbitrary data", async () 
   const response = await app.request(run);
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { error: "unavailable" });
+  store.getRun = async ref => ({ ...ref, baseSha, state: "queued", attempt: null, sha: null,
+    harness: secret as Run["harness"] });
+  const invalid = await app.request(run);
+  assert.equal(invalid.status, 503);
+  assert.deepEqual(await invalid.json(), { error: "unavailable" });
 });

@@ -1,11 +1,12 @@
 # M1 の Task・Run API
 
-[app.ts](./app.ts) の `createApp({ ownerId, store, authenticate, authorize })` は、管理側で指定した 1 人と 1 リポジトリを対象に Hono アプリを返す。HTTP サーバーは起動しない。
+[app.ts](./app.ts) の `createApp({ ownerId, store, authenticate, authorize, enabledHarnesses })` は、管理側で指定した 1 人と 1 リポジトリを対象に Hono アプリを返す。HTTP サーバーは起動しない。
 
 ## 組み込み時の条件
 
 - `ownerId` は固定の本人 ID。管理側の `authenticate(request)` はリクエストごとにセッション等を検証し、本人 ID または `undefined` を返す。署名のないヘッダーや自己申告の ID は信用しない。本文は API が読む。
 - `authorize(check)` は操作のたびに、固定リポジトリへの本人の現在のアクセス権を確認する。`check` は操作名、所有者 ID、Task ID、対象があれば Run ID を含む。Run 作成時は指定された `baseSha` が対象リポジトリで許可されたコミットかも確認する。明示的な `true` の場合だけストアを呼び出す。
+- `enabledHarnesses` は管理側で許可したハーネス ID の配列。省略時と空配列ではハーネスを選ぶ Run の作成を拒否する。
 - `store` には [taskStore(pool)](../../packages/tasks/store.ts) を渡す。Task ID と Run ID は各テーブルで一意のため、リポジトリや利用者の異なる環境で同じストアを共用しない。
 
 | 操作名 | メソッドとパス | JSON 本文 | 成功 |
@@ -17,9 +18,26 @@
 | getRun | `GET /tasks/:taskId/runs/:runId/events` | なし | 200 (SSE) |
 | cancel | `POST /tasks/:taskId/runs/:runId/cancel` | `{}` | 204 |
 
-ID は先頭が英数字の 1～128 文字で、以降は英数字と `._-` を許す。SHA は小文字の 16 進数 40 桁。POST は `application/json`、最大 1,024 バイト。余分なフィールドやクエリは拒否する。
+ID は先頭が英数字の 1～128 文字で、以降は英数字と `._-` を許す。SHA は小文字の 16 進数 40 桁。POST は `application/json` で、表の形式は最大 1,024 バイト。余分なフィールドやクエリは拒否する。
 
 JSON API では未認証は 401、別の本人 ID や再認可拒否は 403、入力不備は 400、参照時に対象がない場合は 404。重複や状態変更不可は 409。確認先やストアの例外は 503 とし、応答に内部エラー、所有者 ID、資格情報を含めない。
+
+## Run のハーネス選択
+
+表の `runId` と `baseSha` だけを指定する形式は通信試験用で、モデルを選ばない。ハーネスを使う場合は次のように `harness` と `instruction` の両方を追加する。
+
+```json
+{
+  "runId": "run_2",
+  "baseSha": "0123456789abcdef0123456789abcdef01234567",
+  "harness": "codex-acp",
+  "instruction": "加算の実装を直して既存のテストを通してください。"
+}
+```
+
+- `harness` は `codex-acp`、`kiro-cli`、`kiro-crew` のいずれか。未定義の ID は 400、管理側の許可リストにない ID は 403 を返す。選択だけで外部への送信や課金を許可することはない。
+- この形式の JSON は最大 16,384 バイト。指示は UTF-8 で最大 8,192 バイト。空文字列、空白だけの指示、NUL と不正な Unicode は拒否する。
+- Run 作成時の `authorize` と、作成・参照の JSON 応答には選択した `harness` を追加する。指示本文はこれらにも SSE にも含めない。[ストア](../../packages/tasks/) に保存するので資格情報は入力しない。
 
 ## Run 状態の配信
 
