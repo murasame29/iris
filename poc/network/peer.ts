@@ -44,12 +44,21 @@ function check(host, expected) {
 async function main() {
   const [action, marker, ip, allowed] = process.argv.slice(1);
   if (action === "check") return check(ip, marker);
+  const job = action === "job" || action === "job-standard";
   if (ip) {
-    const { lstatSync, writeFileSync } = require("node:fs");
+    const { lstatSync, writeFileSync, readFileSync, mkdirSync } = require("node:fs");
     if (process.getuid() !== 10001
         || lstatSync("/var/run/secrets/kubernetes.io/serviceaccount/token", { throwIfNoEntry: false })
         || lstatSync("/var/run/docker.sock", { throwIfNoEntry: false })) throw Error();
-    writeFileSync("/work/probe", "fresh", { flag: "wx" });
+    if (job) {
+      const range = readFileSync("/proc/self/uid_map", "utf8").trim().split("\\n")[0].trim().split(/\\s+/).map(Number);
+      if (range.length !== 3 || !range.every(Number.isSafeInteger)
+          || range[0] !== 0 || (action === "job" ? range[1] <= 0 : range[1] !== 0) || range[2] <= 10001
+          || lstatSync("/work/finish", { throwIfNoEntry: false })) throw Error();
+      mkdirSync("/work/home", { mode: 0o700 });
+      writeFileSync("/work/home/.marker", marker, { flag: "wx" });
+    }
+    writeFileSync("/work/probe", job ? marker : "fresh", { flag: "wx" });
     await check(ip, "timeout");
     await check(allowed, "allowed");
   }
@@ -57,19 +66,39 @@ async function main() {
     console.log("accepted");
     socket.on("error", () => {});
     socket.end(marker);
-  }).listen(8080, "0.0.0.0", () => console.log("ready"));
+  }).listen(8080, "0.0.0.0", () => {
+    console.log("ready");
+    if (job && marker === "run-0") {
+      const { lstatSync } = require("node:fs");
+      setInterval(() => {
+        if (lstatSync("/work/finish", { throwIfNoEntry: false })?.isFile()) process.exit(0);
+      }, 250);
+    }
+  });
 }
 main().catch(() => { process.exitCode = 1; });
 `;
 
-export function serverCommand(name: Marker, first?: { blocked: string; allowed: string }): string[] {
+type First = { blocked: string; allowed: string };
+
+function listen(action: "serve" | "job" | "job-standard", name: Marker, first?: First): string[] {
   marker(name);
-  const command = ["node", "-e", program, "--", "serve", name];
+  const command = ["node", "-e", program, "--", action, name];
   if (name.startsWith("run-")) {
     assert.ok(first && address(first.blocked) && address(first.allowed) && first.blocked !== first.allowed);
     command.push(first.blocked, first.allowed);
   } else assert.equal(first, undefined);
   return command;
+}
+
+export function serverCommand(name: Marker, first?: First): string[] {
+  return listen("serve", name, first);
+}
+
+export function jobCommand(name: "run-0" | "run-1" | "run-2", first: First, userns: boolean): string[] {
+  assert.ok(name === "run-0" || name === "run-1" || name === "run-2");
+  assert.equal(typeof userns, "boolean");
+  return listen(userns ? "job" : "job-standard", name, first);
 }
 
 export function checkCommand(ip: string, expected: Marker | "timeout"): string[] {

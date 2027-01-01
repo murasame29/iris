@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pod, scope, selectHosts, temporaryNamespace, verifyPod } from "./candidate.ts";
+import { checkMetadata, pod, scope, selectHosts, temporaryNamespace, verifyPod } from "./candidate.ts";
 import { cluster, contextName, isolated, remove } from "./cluster.ts";
 
 const uid = "11223344-5566-7788-99aa-bbccddeeff00";
@@ -90,4 +90,18 @@ test("no deletion after a collision, replacement or invalid scope", async () => 
   const never = async () => assert.fail("No API request expected");
   await assert.rejects(remove(never, "default", uid));
   await assert.rejects(remove(never, temporaryNamespace().metadata.name, uid, "../other"));
+});
+
+test("admission can label monitoring data without changing Node options or mounting credentials", () => {
+  const name = "NEW_RELIC_METADATA_KUBERNETES_NODE_NAME";
+  const fieldRef = { apiVersion: "v1", fieldPath: "spec.nodeName" };
+  const value = { name, valueFrom: { fieldRef } };
+  checkMetadata(undefined);
+  checkMetadata([value, { name: "NEW_RELIC_METADATA_KUBERNETES_CONTAINER_NAME", value: "probe" }]);
+  for (const entries of [
+    [{ name: "NODE_OPTIONS", value: "--help" }], [value, value], [{ name, value: "$(OTHER)" }],
+    [{ name, valueFrom: { secretKeyRef: { name: "other", key: "x" } } }],
+    [{ name, valueFrom: { fieldRef: { ...fieldRef, fieldPath: "metadata.annotations" } } }],
+    [{ name, valueFrom: { fieldRef, configMapKeyRef: { name: "other", key: "x" } } }],
+  ]) assert.throws(() => checkMetadata(entries));
 });

@@ -62,26 +62,55 @@ export function pod(namespace: string, host: string, name: Peer, first?: { block
   };
 }
 
-type Spec = ReturnType<typeof pod>["spec"];
-type LivePod = {
-  metadata: { name: string; namespace: string; uid: string; labels: Record<string, string> };
+type Spec = Omit<ReturnType<typeof pod>["spec"], "activeDeadlineSeconds"> & {
+  activeDeadlineSeconds?: number; hostUsers?: boolean;
+};
+export type LivePod = {
+  metadata: { name: string; namespace: string; uid: string; labels: Record<string, string>; deletionTimestamp?: string };
   spec: Spec & {
+    nodeName?: string; hostPID?: boolean; hostIPC?: boolean;
     initContainers?: unknown[]; ephemeralContainers?: unknown[]; hostNetwork?: boolean; runtimeClassName?: string;
   };
   status: { phase: string; podIP?: string; containerStatuses?: { ready: boolean; restartCount: number }[] };
 };
 
+// Some clusters annotate workloads for monitoring. Accept only these six metadata
+// fields, never arbitrary variables, envFrom, Secret or ConfigMap references.
+export function checkMetadata(env: unknown) {
+  if (env === undefined) return;
+  assert.ok(Array.isArray(env));
+  const names = new Set<string>();
+  for (const entry of env) {
+    const name = entry.name;
+    assert.ok(typeof name === "string" && !names.has(name) &&
+      /^NEW_RELIC_METADATA_KUBERNETES_(CLUSTER_NAME|NODE_NAME|NAMESPACE_NAME|POD_NAME|CONTAINER_NAME|CONTAINER_IMAGE_NAME)$/.test(name));
+    names.add(name);
+    if (entry.valueFrom !== undefined) {
+      const field = entry.valueFrom?.fieldRef;
+      assert.ok(["spec.nodeName", "metadata.namespace", "metadata.name"].includes(field?.fieldPath));
+      assert.deepEqual(entry, { name, valueFrom: { fieldRef: { apiVersion: "v1", fieldPath: field.fieldPath } } });
+    } else {
+      assert.ok(typeof entry.value === "string" && /^[a-zA-Z0-9_./:@-]{1,512}$/.test(entry.value));
+      assert.deepEqual(entry, { name, value: entry.value });
+    }
+  }
+}
+
 // Fail if admission injected a sidecar, a mount, or changed the tested isolation settings.
-export function verifyPod(want: ReturnType<typeof pod>, live: LivePod) {
+export function verifyPod(want: { metadata: { name: string; namespace: string; labels: { role: string } }; spec: Spec }, live: LivePod) {
   const { metadata, spec, status } = live;
   const container = spec.containers[0], expected = want.spec.containers[0];
   assert.equal(metadata.name, want.metadata.name);
   assert.equal(metadata.namespace, want.metadata.namespace);
   assert.equal(metadata.labels.role, want.metadata.labels.role);
-  assert.ok(metadata.uid && !spec.hostNetwork && !spec.runtimeClassName);
+  assert.ok(metadata.uid && !metadata.deletionTimestamp && !spec.hostNetwork && !spec.hostIPC && !spec.hostPID && !spec.runtimeClassName);
+  for (const key of ["args", "envFrom", "lifecycle", "volumeDevices"]) assert.ok(!Object.hasOwn(container, key));
+  checkMetadata("env" in container ? container.env : undefined);
+  assert.equal(container.name, expected.name);
   assert.ok(!spec.initContainers?.length && !spec.ephemeralContainers?.length && spec.containers.length === 1);
   assert.equal(spec.automountServiceAccountToken, false);
   assert.equal(spec.enableServiceLinks, false);
+  assert.equal(spec.hostUsers ?? true, want.spec.hostUsers ?? true);
   assert.equal(spec.restartPolicy, "Never");
   assert.equal(spec.activeDeadlineSeconds, want.spec.activeDeadlineSeconds);
   assert.deepEqual(spec.nodeSelector, want.spec.nodeSelector);

@@ -12,7 +12,7 @@ export function contextName(args: string[]) {
   return args[1];
 }
 
-type Kubectl = (args: string[], data?: object) => Promise<string>;
+export type Kubectl = (args: string[], data?: object) => Promise<string>;
 export function kubectl(context: string): Kubectl {
   contextName(["--context", context]);
   return (args, data) => new Promise((resolve, reject) => {
@@ -27,7 +27,7 @@ export function kubectl(context: string): Kubectl {
   });
 }
 
-async function until<T>(read: () => Promise<T | undefined>, timeout = 60_000) {
+export async function until<T>(read: () => Promise<T | undefined>, timeout = 60_000) {
   const end = Date.now() + timeout;
   do {
     const ready = await read();
@@ -71,11 +71,10 @@ export async function isolated(k: Kubectl, probe: (namespace: string) => Promise
 }
 
 type RecordPod = Parameters<typeof verifyPod>[1];
-async function exercise(k: Kubectl, ns: string, hosts: string[]) {
+async function setup(k: Kubectl, ns: string, hosts: string[]) {
   const local: Kubectl = (args, data) => k(["-n", ns, ...args], data);
   const active = new Map<Peer, { manifest: ReturnType<typeof pod>; uid: string; ip: string }>();
   const uids = new Set<string>();
-  const runs = hosts.map((_, i): Peer => `run-${i}`);
   const ip = (name: Peer) => active.get(name)!.ip;
   const check = (from: Peer, to: Peer, allow: boolean) => local(["exec", from, "-c", "probe", "--",
     ...checkCommand(from === to ? "127.0.0.1" : ip(to), allow ? to : "timeout")]);
@@ -84,6 +83,13 @@ async function exercise(k: Kubectl, ns: string, hosts: string[]) {
   async function inspect() {
     const current: RecordPod[] = JSON.parse(await local(["get", "pods", "-o", "json"])).items;
     ok(current.length === active.size);
+    const placements = new Map<string, string>();
+    for (const item of current) {
+      const host = item.spec.nodeSelector["kubernetes.io/hostname"];
+      ok(item.spec.nodeName && (!placements.has(host) || placements.get(host) === item.spec.nodeName));
+      placements.set(host, item.spec.nodeName);
+    }
+    ok(new Set(placements.values()).size === placements.size);
     for (const item of current) {
       const entry = active.get(item.metadata.name as Peer);
       ok(entry && item.metadata.uid === entry.uid);
@@ -127,6 +133,13 @@ async function exercise(k: Kubectl, ns: string, hosts: string[]) {
   for (const policy of policies(ns)) await local(["create", "-f", "-"], policy);
   await start(["allowed", "blocked", "control"]);
   await controls();
+  return { local, active, ip, check, lines, inspect, start, controls };
+}
+
+export type Station = Awaited<ReturnType<typeof setup>>;
+async function exercise(k: Kubectl, ns: string, hosts: string[], station: Station) {
+  const { active, ip, check, lines, inspect, start, controls } = station;
+  const runs = hosts.map((_, i): Peer => `run-${i}`);
   for (let round = 1; round <= 2; round++) {
     console.error("Round " + round + " on " + hosts.length + " nodes");
     await start(runs, { blocked: ip("blocked"), allowed: ip("allowed") });
@@ -150,29 +163,43 @@ async function exercise(k: Kubectl, ns: string, hosts: string[]) {
   }
 }
 
-export async function cluster(k: Kubectl, stop: AbortSignal) {
+export async function withControls<T>(k: Kubectl, stop: AbortSignal,
+    operation: (k: Kubectl, ns: string, hosts: string[], station: Station) => Promise<T>) {
   const hosts = selectHosts(JSON.parse(await k(["get", "nodes", "-o", "json"])).items);
   const { status } = JSON.parse(await k(["get", "ds", "cilium", "-n", "kube-system", "-o", "json"]));
   ok(status.numberReady >= hosts.length && status.numberReady === status.desiredNumberScheduled
     && status.numberReady === status.updatedNumberScheduled);
   stop.throwIfAborted();
-  await isolated(k, ns => exercise((args, data) => {
+  const checked: Kubectl = (args, data) => {
     stop.throwIfAborted();
     return k(args, data);
-  }, ns, hosts));
+  };
+  let result!: T;
+  await isolated(k, async ns => {
+    result = await operation(checked, ns, hosts, await setup(checked, ns, hosts));
+  });
   stop.throwIfAborted();
-  const n = hosts.length;
+  return { nodes: hosts.length, cleanup: "verified", ...result };
+}
+
+export async function cluster(k: Kubectl, stop: AbortSignal) {
+  const { nodes: n } = await withControls(k, stop, exercise);
   return { nodes: n, startupDenied: 2 * n, startupAllowed: 2 * n, controlConnections: 6,
     ingressDenied: 2 * n, crossRunDenied: 2 * n * (n - 1), freshReplacements: n, cleanup: "verified" };
 }
 
-if (import.meta.main) {
+export async function main(run: (k: Kubectl, stop: AbortSignal) => Promise<unknown>, args = process.argv.slice(2)) {
   const stop = new AbortController();
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => stop.abort());
   try {
-    console.log(JSON.stringify(await cluster(kubectl(contextName(process.argv.slice(2))), stop.signal)));
+    console.log(JSON.stringify(await run(kubectl(contextName(args)), stop.signal)));
   } catch (error) {
-    console.error(error instanceof Error && error.name === "Error" ? error.message : "Cluster check failed or interrupted");
+    // Report the failing check location without logging assertion data or private object metadata.
+    const location = error instanceof Error ? error.stack?.match(/\/network\/([\w-]+\.ts:\d+:\d+)/)?.[1] : undefined;
+    const message = error instanceof Error && error.name === "Error" ? error.message : "Cluster check failed or interrupted";
+    console.error(message + (location ? " (" + location + ")" : ""));
     process.exitCode = 1;
   }
 }
+
+if (import.meta.main) await main(cluster);
