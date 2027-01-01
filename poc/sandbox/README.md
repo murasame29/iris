@@ -48,6 +48,22 @@ kind get clusters
 kind delete cluster --name iris-m0-XXXXXXXXXXXX
 ```
 
-Core の公式 manifest は Controller にクラスタ全体で Pod、Service、PVC、Sandbox の作成・更新・削除・参照、Sandbox の status と finalizers の更新、Events の作成・パッチ、リーダー選出用 Lease の操作を許可する。この PoC にはインストールと検証用の管理者権限がある。各 Run に RoleBinding を作らず、ServiceAccount トークンのマウントを無効にする。Iris の利用者に Sandbox や Pod の直接作成権限を与えない。実運用前に Controller の監視範囲と RBAC を絞り、固定テンプレートを強制する経路を別途確認する。
+## Controller に付与する権限
+
+[公式の v1.0.15](https://github.com/kubernetes-sigs/agent-sandbox/blob/v1.0.15/cmd/agent-sandbox-controller/main.go#L105-L111) の `--namespace=iris-m0` と `--leader-election-namespace=agent-sandbox-system` を使う。管理用の kubeconfig はクラスタの作成と検証にのみ使う。[導入処理](install.ts) は SHA-256 を照合してから公式の Namespace、ServiceAccount、CRD、Deployment を取り出す。公式の ClusterRole と ClusterRoleBinding は最初から適用しない。CRD の導入自体は引き続きクラスタに対する権限が必要。
+
+[Role と RoleBinding](access.ts) は 2 組あり、どちらも `agent-sandbox-system` の `agent-sandbox-controller` だけを指定する。
+
+| 名前空間 | 付与した権限 |
+| --- | --- |
+| `iris-m0` | Pod の作成・参照・更新・削除、Sandbox の参照・更新・削除、status と finalizers の更新、Service と PVC の参照、Event の作成とパッチ |
+| `agent-sandbox-system` | リーダー選出用 Lease の作成・取得・更新と Event の作成・パッチ |
+
+Deployment の起動前に、ServiceAccount と所属グループを指定して Kubernetes の SubjectAccessReview を 11 件実行する。2027-01-01 の kind では以下のとおり全件が期待どおりだった。想定外の許可、権限不足、評価エラー、応答欠落があれば導入を中止する。
+
+- 許可 3 件は作業用 Pod の作成、Sandbox の監視、管理用 Lease の更新。
+- 拒否 8 件は `default` と管理用名前空間での Pod 作成、`default` での Sandbox 一覧取得、作業用名前空間での Secret 取得、PVC・Service・RoleBinding の作成、NetworkPolicy の削除。
+
+Pod 作成権限があると、同じ名前空間の Secret を Pod にマウントするなどの間接的な利用ができる。作業用名前空間には実際の認証情報やほかの権限を持つ ServiceAccount を置かず、Gitea の登録用 Secret は別の名前空間に置く。Iris の利用者に Pod や Sandbox を直接作成する権限は渡さない。運用時のテンプレート強制と間接アクセスの制限は追加検証が必要。
 
 kind の標準ランタイム上の検証は、CRD のライフサイクルと通信・マウント設定に限る。gVisor や Kata によるカーネル分離、他ノードからの到達性、全プロトコルの遮断、データの物理消去は未検証。要件を満たさない場合は同じ検査を Job で実行して比較する。

@@ -68,8 +68,6 @@ function cleanup(run: Run, pod: string, reason: "completed" | "cancelled" | "exp
 }
 
 function probe() {
-  create({ apiVersion: "v1", kind: "Namespace", metadata: { name: namespace,
-    labels: { "pod-security.kubernetes.io/enforce": "restricted" } } });
   create(target("allowed"));
   create(target("blocked"));
   k("wait", "--for=condition=Ready", "pod/allowed", "pod/blocked", "--timeout=120s");

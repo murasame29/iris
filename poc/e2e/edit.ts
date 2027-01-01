@@ -40,8 +40,6 @@ export async function edit(cluster: string, mode: string) {
     /^https:\/\/127\.0\.0\.1:\d+$/);
   if (mode !== "fail-2") {
     installController(kubectl, controllerManifest());
-    kubectl(["create", "-f", "-"], JSON.stringify({ apiVersion: "v1", kind: "Namespace",
-      metadata: { name: namespace, labels: { "pod-security.kubernetes.io/enforce": "restricted" } } }));
     kubectl(["create", "-f", "-"], JSON.stringify({ ...networkPolicy, spec: { ...networkPolicy.spec, egress: [] } }));
   }
 
