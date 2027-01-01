@@ -24,7 +24,7 @@
 | 候補 | 適する処理 | 採否と再検討条件 |
 | --- | --- | --- |
 | [Kubernetes Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/) | 1 回の依頼を開始し、ログを流し、終了後に回収する | M1 では見送り。一括処理が必要になれば再検討。追加 CRD が不要で、[3 台で終了・取消・期限切れを確認](../../poc/network/#job-の終了と回収)。プロセスが重複起動し得るため、同じ試行にモデル実行権を二重に渡さない |
-| [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) | 同じ作業環境で複数回指示し、編集中の状態を維持する | M1 の Run に採用。[kind で検証済み](../../poc/sandbox/)。運用先で CRD、Controller の権限と回収を検証する |
+| [Agent Sandbox](https://github.com/kubernetes-sigs/agent-sandbox) | 同じ作業環境で複数回指示し、編集中の状態を維持する | M1 の Run に採用。[kind で検証済み](../../poc/sandbox/)。[運用先の 3 ノードで通信隔離、Controller の権限と回収を確認](../../poc/network/#agent-sandbox-と-cilium-の実測) |
 | [Pod を直接管理](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/) | 固定プロセスを小さな構成で起動する | 追加 CRD は不要。[通信試験](../../poc/network/) に使用。親プロセスが停止しても期限と削除を追跡する仕組みを Iris で持つ必要があり、初期採用は見送る |
 | [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox) | API 経由でファイル、コマンド、環境の生存期間を操作する | M1 では見送り。Kubernetes 外の実行先を同じ API で扱う必要が生じたら再検討。認可、通信経路、回収をもう一つのサービスにまたがって検証する必要がある。未実測 |
 | [KubeVirt の VirtualMachineInstance](https://kubevirt.io/user-guide/user_workloads/virtual_machine_instances/) | Run ごとにゲスト OS が必要な処理を起動する | VM ごとの OS 構成が必要になった時点で再検討。ゲストイメージ、起動時間、仮想化対応ノード、ゲストとの通信を評価する。未実測 |
@@ -46,4 +46,4 @@ M1 のアダプターは Agent Sandbox のみ。共通部分には Sandbox の C
 
 - [ローカル CI](../../poc/ci/) と [Crew の再検証](../../poc/harness/crew-live.md) は、固定した検証用プログラムを再生成して実行する。一般のリポジトリを入力に取る経路には転用しない。
 - [Gitea の固定課題](../../poc/gitea/) では Runner とテストが同一コンテナだった。実リポジトリの検証には、Runner の資格情報と通信経路を引き継がない別の実行環境を使い、改変されたテスト出力で成功にならないことを確認する。
-- 運用候補で確認したのは 3 台の Pod と Job の通信・回収。[Agent Sandbox の CRD のサーバー側 dry-run](../../poc/sandbox/#m1-の実行基盤決定時の再検証) は成功した。CRD は未導入で、既存 CNI 上で Controller と Admission を組み合わせた実測が残る。Agent と CI の双方について、実行開始前の制限、資格情報や他 Run へのアクセス拒否、停止・期限切れ・重複起動時の回収を一つの構成で確認するまで、実リポジトリの実行は保留する。
+- 運用候補で [Agent Sandbox の通信と回収](../../poc/network/#agent-sandbox-と-cilium-の実測) を確認した。実行先で許可するイメージ、コマンド、probe の固定が残る。Agent と CI の双方について、実行開始前の制限、資格情報や他 Run へのアクセス拒否、停止・期限切れ・重複起動時の回収を一つの構成で確認するまで、実リポジトリの実行は保留する。

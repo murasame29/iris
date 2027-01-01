@@ -18,6 +18,7 @@
     "poc:github:owner": "bash poc/with-kind.sh node poc/identity/owner.ts --ci",
     "poc:github": "bash poc/with-kind.sh node poc/identity/guided.ts",
     "poc:network:cluster": "node poc/network/cluster.ts",
+    "poc:network:sandboxes": "node poc/network/sandboxes.ts",
     "poc:network:jobs": "node poc/network/jobs.ts",
     "poc:network:jobs:userns": "node poc/network/jobs.ts --userns",
     "poc:sandbox": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind",

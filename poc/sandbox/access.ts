@@ -38,9 +38,11 @@ export function roles() {
   });
 }
 
-// Query the authorizer for effective permissions including grants inherited from groups.
-export function checkAccess(kubectl: (args: string[], input?: string) => string) {
-  const checks = [
+type Check = [allowed: boolean, namespace: string, group: string, resource: string, verb: string, subresource?: string];
+
+// Both the disposable lab and an existing cluster must include the controller's group grants.
+export function controllerReviews(namespace: string, extra: Check[] = []) {
+  const checks: Check[] = [
     [true, namespace, "", "pods", "create"],
     [true, namespace, sandboxGroup, "sandboxes", "watch"],
     [true, system, lease, "leases", "update"],
@@ -52,15 +54,24 @@ export function checkAccess(kubectl: (args: string[], input?: string) => string)
     [false, namespace, "", "services", "create"],
     [false, namespace, rbac, "rolebindings", "create"],
     [false, namespace, "networking.k8s.io", "networkpolicies", "delete"],
-  ] as const;
-  for (const [expected, ns, group, resource, verb] of checks) {
+    ...extra,
+  ];
+  return checks.map(([expected, ns, group, resource, verb, subresource]) => {
     const review = { apiVersion: "authorization.k8s.io/v1", kind: "SubjectAccessReview", spec: {
       user: controllerUser,
       groups: ["system:authenticated", "system:serviceaccounts", "system:serviceaccounts:" + system],
-      resourceAttributes: { namespace: ns, group, resource, verb },
+      resourceAttributes: { namespace: ns, group, resource, verb, ...(subresource ? { subresource } : {}) },
     } };
-    const { status } = JSON.parse(kubectl(["create", "--raw=/apis/authorization.k8s.io/v1/subjectaccessreviews",
-      "-f", "-"], JSON.stringify(review)));
+    const args = ["create", "--raw=/apis/authorization.k8s.io/v1/subjectaccessreviews", "-f", "-"];
+    return { args, review, expected };
+  });
+}
+
+export function checkAccess(kubectl: (args: string[], input?: string) => string) {
+  const checks = controllerReviews(namespace);
+  for (const { args, review, expected } of checks) {
+    const { status } = JSON.parse(kubectl(args, JSON.stringify(review)));
+    const { namespace: ns, verb, resource } = review.spec.resourceAttributes;
     assert.ok(!status.evaluationError && status.allowed === expected, "Unexpected access: " + [ns, verb, resource].join(" "));
   }
   console.log("Controller access checks passed", checks.length);

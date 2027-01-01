@@ -2,7 +2,7 @@
 
 Kubernetes 上で動くセルフホスト型の開発エージェント基盤。依頼ごとに Codex、Kiro CLI、Kiro Crew を選び、クラスタ内の Git と CI で修正を繰り返す。依頼者が確認した変更だけを、本人の権限で GitHub に提出することを目指す。
 
-現在は [M0 技術検証](https://github.com/murasame29/iris/issues/1)。Kiro CLI、ローカル推論の Codex ACP、標準 KAS を使う Kiro Crew で、加算の修正から Gitea Actions の再テストと差分復元まで確認した。[設計方針と M1 への移行条件](docs/adr/0001-m0.md) を決定した。Web UI と常駐サービスは未実装。
+[M0 技術検証](https://github.com/murasame29/iris/issues/1) と後続の実装を並行している。Kiro CLI、ローカル推論の Codex ACP、標準 KAS を使う Kiro Crew で、加算の修正から Gitea Actions の再テストと差分復元まで確認した。[設計方針と実行の安全条件](docs/adr/0001-m0.md) を決定した。Web UI と常駐サービスは未実装。
 
 **M1 の Run は [Kubernetes Agent Sandbox](poc/sandbox/) で実行する。** 1 Run に 1 つの Sandbox と一時領域を割り当てる。必要な CRD、Controller、実行条件が揃わないときは開始せず、Job への自動切り替えは行わない。[採用理由と他の選択肢](docs/adr/0002-execution.md#実行基盤の比較) を参照。
 
@@ -31,11 +31,11 @@ npm run poc:ci
 | Issue | 確認できた範囲 | 残っている確認 |
 | --- | --- | --- |
 | [#2 本人権限](poc/identity/) | 一般メンバーの App 認可で取得。[Read 解除後約 680 ms で配信停止](poc/identity/#一般メンバーの実測)。[組織から外れた本人の閲覧拒否](poc/identity/#組織から外れた本人の閲覧拒否) と [待機中の SSE 接続終了](poc/identity/#接続中のログ配信を止める)・再接続拒否を確認 | 別人 B の実測は M4 で複数ユーザーを有効にする前に実施 |
-| [#3 Agent Sandbox](poc/sandbox/) | [起動前の通信制御](poc/network/)、2 Run の分離と回収、Controller の権限と Pod 定義の制限。[gVisor の実機試験](poc/sandbox/#gvisor-の検証) ではループバックだけを許可。[運用候補の Cilium](poc/network/#運用候補の-cilium-での検証) と [Job の回収](poc/network/#job-の終了と回収) を 3 台で実測 | ユーザー名前空間は上限 0 で起動失敗。運用先の Agent Sandbox とテンプレート制限は未検証。[追加ランタイム](poc/sandbox/#ランタイムの選択) は任意 |
+| [#3 Agent Sandbox](poc/sandbox/) | [起動前の通信制御](poc/network/)、2 Run の分離と回収、Controller の権限と Pod 定義の制限。[gVisor の実機試験](poc/sandbox/#gvisor-の検証) ではループバックだけを許可。[運用候補の Cilium](poc/network/#運用候補の-cilium-での検証) と [Job の回収](poc/network/#job-の終了と回収) を 3 台で実測 | ユーザー名前空間は上限 0 で起動失敗。[運用先の Agent Sandbox 6 件で初回通信と回収を確認](poc/network/#agent-sandbox-と-cilium-の実測)。テンプレート制限が残る。[追加ランタイム](poc/sandbox/#ランタイムの選択) は任意 |
 | [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) の失敗・成功・スキップ、ジョブ権限、成果物の権限剥奪と削除を確認。署名付き URL は削除まで再利用できた | [互換性比較](poc/gitea/compatibility.md) の GitHub 側の実測、Runner からテスト実行の分離、期限切れと物理削除 |
 | [#5 ハーネス](poc/harness/) | [Codex ACP](poc/harness/codex-local.md)、[Kiro CLI と MCP](poc/harness/kiro-pod.md)、[Kiro Crew の標準 KAS とレビュー](poc/harness/crew-live.md) を実測 | 任意の課題に対する権限・終了制御、配布条件の確認 |
 | [#6 通し検証](poc/e2e/) | 3 種のハーネスで修正・再テスト・差分復元に成功。途中停止、上限停止、内部 push 直前の失効も検査 | Webhook の実配信、プロセス再起動後の重複防止 |
-| [#7 設計判断](docs/adr/0001-m0.md) | [実行環境の比較と隔離条件](docs/adr/0002-execution.md)、M1 以降の構成を決定 | M0 の未検証事項を解消して M1 着手を再判定 |
+| [#7 設計判断](docs/adr/0001-m0.md) | [実行環境の比較と隔離条件](docs/adr/0002-execution.md)、M1 以降の構成を決定 | 実リポジトリの実行前に隔離条件を検証 |
 
 [通し検証](poc/e2e/) は `npm run poc:e2e` で実行できる。途中停止は `npm run poc:e2e -- cancel`、再修正上限は `npm run poc:e2e -- exhaust` で検証する。権限剥奪は `npm run poc:e2e -- revoke` で模擬できる。
 

@@ -62,7 +62,7 @@ npm run poc:network:cluster -- --context CONTEXT
 
 ## Job の終了と回収
 
-Agent Sandbox の CRD がない上記のクラスタで、[Kubernetes Job](job.ts) を比較した。通常の Job とユーザー名前空間を要求する Job は別々に実行する。起動失敗時に自動で設定を緩める経路はない。
+Agent Sandbox の導入前に同じクラスタで、[Kubernetes Job](job.ts) を比較した。通常の Job とユーザー名前空間を要求する Job は別々に実行する。起動失敗時に自動で設定を緩める経路はない。
 
 ```sh
 npm run poc:network:jobs -- --context CONTEXT
@@ -92,3 +92,29 @@ API の応答待ちとポーリングを含む。期限切れの計測は 3 件�
 3 台ともランタイムの機能一覧ではユーザー名前空間に対応していたが、Talos 側の `user.max_user_namespaces` は 0。実際に `hostUsers: false` を指定した 3 件は、コンテナの起動前に `FailedCreatePodSandBox` で停止した。ネットワーク名前空間の作成で unshare 用プロセスが ENOSPC を返し、3 台にディスク・メモリ・PID 圧迫の報告はなかった。失敗した名前空間も削除した。ノード設定の変更は行っていない。
 
 既定ランタイムの結果は固定プログラムの通信・作業領域・回収の検証に限る。ユーザー名前空間はホストとの UID の対応を変える機能で、独立したカーネルを提供しない。[追加の隔離ランタイムは任意](../sandbox/#ランタイムの選択)。内部・外部のコードは等しく未信頼とし、[必要な隔離条件](../../docs/adr/0002-execution.md) と API サーバー側でのテンプレート制限を対象環境で別途検証する。
+
+## Agent Sandbox と Cilium の実測
+
+[既存クラスタ用の試験](sandboxes.ts) は導入済みの Agent Sandbox Core と、実行専用の `iris-runs` を使う。対象のコンテキストを必ず明示する。上の Pod 試験の権限に加え、Controller と Admission 設定の参照、SubjectAccessReview、実行先の Sandbox の作成・参照・削除、Pod の参照・ログ・exec、NetworkPolicy と CiliumEndpoint の参照が必要。
+
+```sh
+npm run poc:network:sandboxes -- --context CONTEXT
+```
+
+1. Restricted、全 Pod の送受信を既定拒否する単一の NetworkPolicy、Controller の監視先、Admission の有効化と [Controller の実効権限 13 件](sandbox-access.ts) を確認する。実行先の権限、ポリシー、Namespace は変更しない。
+2. 新規の一時名前空間に対照と受信先 2 個を配置する。[一時側のポリシー](sandbox.ts) で今回の試験ラベルを持つ Run からの受信と、対照から Run への送信を許可する。両受信先への対照接続を開始前と各回の後に確かめる。
+3. 各ノードで Sandbox を 1 件ずつ起動する。固定の Node イメージで UID、トークンとソケットの不在、新しい作業ファイルの排他作成を検査する。待機やリトライを挟まず、最初の通信として両受信先の IPv4 に TCP 8080 で同時接続する。1.5 秒の間に片方でも接続成立、即時エラー、早期切断があれば失敗する。
+4. Sandbox の作成 UID と Pod の所有者、設定、配置、再起動 0 回、CiliumEndpoint の ready を確認する。ループバックで待ち受けを確かめ、全 Run 間と対照からの接続を試し、送受信両側の結果を照合する。
+5. 初回は UID を削除条件に指定し、2 回目は同名・別 UID で再作成して 60 秒の期限による自動削除を待つ。異常時も今回作成した UID の Sandbox だけを回収する。強制終了時は Sandbox の期限（初回 180 秒）と Pod の上限 300 秒がある。一時名前空間は上記の復旧手順で確認する。
+
+2027-01-02（JST）、Kubernetes 1.36.5、Cilium 1.20.6、Agent Sandbox v1.0.15、既定ランタイムの 3 ノードで実測した。
+
+| 検査 | 実測 |
+| --- | --- |
+| 3 件作成開始から全件の起動確認まで | 1 回目 5,566 ms、2 回目 6,012 ms |
+| 起動直後の送信 | 6 Sandbox × 2 宛先、12/12 件を遮断 |
+| 対照から受信先への接続 | 6/6 件で期待した応答。受信数も一致 |
+| 対照からの着信と別 Run への送信 | 着信 6/6 件、Run 間 12/12 件を遮断 |
+| 回収 | 明示削除 3 件、同名再作成後の期限回収 3 件。子 Pod と一時名前空間の消滅を確認 |
+
+固定プログラムが最初に試みた通信の測定である。コンテナ開始から最初の命令までの全時点、他のプロトコル、ホストや外部宛先の遮断までは確認していない。実行先にはイメージ、コマンド、probe を固定する制約が別途必要。実リポジトリや認証情報は投入しない。

@@ -59,8 +59,13 @@ async function main() {
       writeFileSync("/work/home/.marker", marker, { flag: "wx" });
     }
     writeFileSync("/work/probe", job ? marker : "fresh", { flag: "wx" });
-    await check(ip, "timeout");
-    await check(allowed, "allowed");
+    if (action === "sandbox") {
+      // Both control endpoints must be unreachable from the first connection.
+      await Promise.all([check(ip, "timeout"), check(allowed, "timeout")]);
+    } else {
+      await check(ip, "timeout");
+      await check(allowed, "allowed");
+    }
   }
   createServer(socket => {
     console.log("accepted");
@@ -81,7 +86,7 @@ main().catch(() => { process.exitCode = 1; });
 
 type First = { blocked: string; allowed: string };
 
-function listen(action: "serve" | "job" | "job-standard", name: Marker, first?: First): string[] {
+function listen(action: "serve" | "job" | "job-standard" | "sandbox", name: Marker, first?: First): string[] {
   marker(name);
   const command = ["node", "-e", program, "--", action, name];
   if (name.startsWith("run-")) {
@@ -93,6 +98,11 @@ function listen(action: "serve" | "job" | "job-standard", name: Marker, first?: 
 
 export function serverCommand(name: Marker, first?: First): string[] {
   return listen("serve", name, first);
+}
+
+export function sandboxCommand(name: `run-${number}`, first: First): string[] {
+  assert.ok(name.startsWith("run-"));
+  return listen("sandbox", name, first);
 }
 
 export function jobCommand(name: "run-0" | "run-1" | "run-2", first: First, userns: boolean): string[] {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { checkCommand, serverCommand } from "./peer.ts";
+import { checkCommand, sandboxCommand, serverCommand } from "./peer.ts";
 
 const first = { blocked: "10.3.11.7", allowed: "10.4.15.8" };
 
@@ -11,6 +11,11 @@ test("only numeric IPv4 endpoints and known markers enter argv, never the progra
   assert.deepEqual(run.slice(3), ["--", "serve", "run-3", first.blocked, first.allowed]);
   assert.equal(run[2], serverCommand("control")[2]);
   assert.equal(run[2], checkCommand("127.0.0.1", "run-1")[2]);
+  const sandbox = sandboxCommand("run-3", first);
+  assert.equal(sandbox[2], run[2]);
+  assert.deepEqual(sandbox.slice(3), ["--", "sandbox", "run-3", first.blocked, first.allowed]);
+  assert.throws(() => sandboxCommand("control" as "run-0", first));
+  assert.throws(() => sandboxCommand("run-0", { ...first, allowed: first.blocked }));
   assert.throws(() => serverCommand("run-1"));
   assert.throws(() => serverCommand("blocked", first));
   assert.throws(() => serverCommand("run-0", { ...first, allowed: first.blocked }));
@@ -18,9 +23,12 @@ test("only numeric IPv4 endpoints and known markers enter argv, never the progra
     assert.throws(() => checkCommand(ip, "timeout"));
     assert.throws(() => serverCommand("run-1", { ...first, blocked: ip }));
     assert.throws(() => serverCommand("run-1", { ...first, allowed: ip }));
+    assert.throws(() => sandboxCommand("run-1", { ...first, blocked: ip }));
+    assert.throws(() => sandboxCommand("run-1", { ...first, allowed: ip }));
   }
   for (const name of ["", "run-", "run--1", "run-1.5", "allowed\n", "ready", "--help", "x; id"]) {
     assert.throws(() => serverCommand(name as "allowed"));
+    assert.throws(() => sandboxCommand(name as "run-0", first));
     assert.throws(() => checkCommand(first.blocked, name as "allowed"));
   }
 });
@@ -53,7 +61,7 @@ async function simulate(command: string[], replies: string[] = [], files = new M
       queueMicrotask(() => {
         if (reply === "timeout") return;
         socket.connecting = false;
-        if (reply === "refused") return socket.emit("error", Error("ECONNREFUSED"));
+        if (reply === "refused" || reply === "reset") return socket.emit("error", Error(reply === "reset" ? "ECONNRESET" : "ECONNREFUSED"));
         if (reply === "closed") return socket.emit("close");
         socket.emit("connect");
         if (socket.destroyed || !reply || reply === "silent") return;
@@ -118,6 +126,25 @@ test("controls listen immediately and Runs first check the blocked and allowed t
   }
   assert.deepEqual(await simulate(serverCommand("run-0", first), ["timeout", "allowed"]),
     { code: 0, events: [blocked, "elapsed 1500", allowed, ...listening("run-0")] });
+});
+
+test("a Sandbox starts both connections together and listens only after two full timeouts", async () => {
+  const run = sandboxCommand("run-2", first);
+  const files = new Map<string, string>();
+  assert.deepEqual(await simulate(run, ["timeout", "timeout"], files),
+    { code: 0, events: [blocked, allowed, "elapsed 1500", "elapsed 1500", ...listening("run-2")] });
+  assert.deepEqual([...files], [["/work/probe", "fresh"]]);
+  const failure = { code: 1, events: [] };
+  assert.deepEqual(await simulate(run, [], files), failure);
+  assert.deepEqual(await simulate(run, [], new Map(), 0), failure);
+  for (const path of ["/var/run/docker.sock", "/var/run/secrets/kubernetes.io/serviceaccount/token"]) {
+    assert.deepEqual(await simulate(run, [], new Map([[path, "present"]])), failure);
+  }
+  for (const reply of ["allowed", "silent", "refused", "reset", "closed"]) {
+    for (const replies of [[reply, "timeout"], ["timeout", reply]]) {
+      assert.deepEqual(await simulate(run, replies), { code: 1, events: [blocked, allowed, "elapsed 1500"] });
+    }
+  }
 });
 
 test("a successful handshake, refusal or early close never passes as isolation, even without a reply", async () => {
