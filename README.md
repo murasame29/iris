@@ -24,11 +24,13 @@ npm run poc:ci
 | [#2 本人権限](poc/identity/) | 疑似 ID による所有者の検査、失効後の配信停止・差分破棄、照会失敗時の拒否 | 検証用 GitHub App と 2 人の実アカウントでの権限剥奪 |
 | [#3 Agent Sandbox](poc/sandbox/) | kind で 2 Run の作業領域と通信を分離。正常終了・キャンセル・期限切れの回収を実測 | 本番用ランタイムの分離、Controller の権限縮小 |
 | [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) で失敗→修正→成功。ローカルで 0 件・スキップ・古い SHA・ワークフロー改変の拒否、修正 SHA からの復元 | GitHub Actions との互換性、成果物の権限と破棄 |
-| [#5 ハーネス](poc/harness/) | 3 経路のローカル導入版、接続候補、再配布条件の調査 | 予算と本人認証を設定して同一タスクで実測 |
+| [#5 ハーネス](poc/harness/) | Codex ACP v1 初期化、Kiro Crew 設定の読み戻し、Kiro CLI の認証要求を確認 | Kiro CLI の認証後の接続、3 経路を同一タスクで実測 |
 | [#6 通し検証](https://github.com/murasame29/iris/issues/6) | 共通の [テスト用ファイル](fixtures/add/) を用意 | 本人権限・Sandbox・ハーネス・内部 CI の接続、再送・停止の検証 |
 | [#7 設計判断](docs/adr/0001-m0.md) | 構成案と再検討条件を記録 | #2〜#6 の結果に基づく採否と M1 着手の判断 |
 
 `npm run poc:sandbox` と `npm run poc:gitea` は Docker、kind v0.33.0、kubectl、curl、ネットワーク接続を使う。WSL2（Linux x86_64）で指定版の kind がない場合は、公式バイナリを一時取得して SHA-256 を照合する。専用 kubeconfig で一時クラスタを作り、終了時にそのクラスタを削除する。追加の依存関係と強制終了時の手順は [Sandbox](poc/sandbox/#権限と片付け) と [Gitea](poc/gitea/) を参照。GitHub App への接続は [明示的な検証手順](poc/identity/) でのみ有効になる。
+
+`npm run poc:harness` はインストール済みの CLI を一時 HOME で起動する。認証情報を渡さず、プロトコルの初期化と設定の読み戻しだけを行う。結果の見方は [ハーネスの事前検証](poc/harness/) を参照。
 
 ## 構成案
 

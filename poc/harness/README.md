@@ -1,19 +1,28 @@
-# 3 種のハーネスの比較準備
+# 3 種のハーネスを認証なしで事前検証する
 
-[Issue #5](https://github.com/murasame29/iris/issues/5) の事前調査。WSL2 / Ubuntu 24.04 でバージョンとヘルプを確認した。[#3](https://github.com/murasame29/iris/issues/3) の隔離確認後に実モデルで比較する。認証、ACP の疎通、タスクの実行は未検証。
+[Issue #5](https://github.com/murasame29/iris/issues/5) の起動確認。WSL2 / Ubuntu 24.04、Node.js 24.11.1、Bash で実測した。各 CLI は `~/.local/bin`、Node.js と同じディレクトリ、またはシステムの bin に別途用意する。
 
-| WSL で確認した版 | Sandbox 内で試す経路 | 確認点 |
-| --- | --- | --- |
-| codex-acp 2.16.1、Codex CLI 0.175.0 | [`codex-acp`](https://github.com/agentclientprotocol/codex-acp/tree/v2.16.1) を stdio で起動 | アダプターの [npm 依存](https://github.com/agentclientprotocol/codex-acp/blob/v2.16.1/package.json) はローカルで `@openai/codex` 0.178.0。PATH 上の CLI と版が違う。初回は `CODEX_PATH` を指定せず、実際の子プロセスの版を記録する。 |
-| Kiro CLI 2.37.0 | [`kiro-cli acp --agent-engine v2`](https://kiro.dev/docs/cli/acp/) | この版の既定エンジンを明示する。`--trust-all-tools` は使わず、初期化応答と拒否時の終了理由を記録する。 |
-| Kiro Crew 0.17.0 | [`kirocrew run TASK.md --fresh --timeout 300`](https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/task-runner.md) | Run 専用のホームで `taskrunner.workspace_dir` をリポジトリのルートに設定。別の作業ツリーで実行される場合は、出力されたブランチを検証する。非対話時は `hooks.auto_approve_tools` を最小限に絞り、許可外の要求が拒否されることを確認する。 |
+```sh
+npm run poc:harness
+node --test --test-isolation=none poc/harness/probe.test.ts
+```
 
-`codex-acp --help` はヘルプを表示せず、起動した app-server が終了コード 1 を返した。原因は未特定。版の確認には `codex-acp --version` を使う。Crew の参照先は開発版のため、手元の版で許可リストと作業ツリーの挙動を再確認する。
+[probe.ts](probe.ts) はハーネスごとに空の HOME と作業ディレクトリを作り、親の認証情報や設定用の環境変数を引き継がずに起動する。ACP に送るのは [`initialize`](https://agentclientprotocol.com/protocol/v1/initialization) の 1 回だけ。ログイン、セッション作成、モデルへの依頼は行わない。CLI 操作ごとに 10 秒で打ち切り、出力は 64 KiB を上限にして判定結果と既知の機能名だけを表示する。終了時に一時領域を削除する。任意のコードを隔離する検証は [#3](https://github.com/murasame29/iris/issues/3) で行う。
 
-## 検証手順
+| 対象 | 実測結果 |
+| --- | --- |
+| [codex-acp 2.16.1](https://github.com/agentclientprotocol/codex-acp/tree/v2.16.1) | `initialized`。ACP v1 で loadSession、画像、埋め込みコンテキスト、セッションの resume / list / fork、MCP HTTP を返した。これらの機能の実行は未検証。 |
+| [Kiro CLI 2.37.0](https://kiro.dev/docs/cli/acp/) | `kiro-cli acp --agent-engine v2` は未ログインのため応答前に終了コード 1（`auth-required`）。別途 v3 の `--auth-method client` でも同じ結果。初期化成功は未確認。 |
+| [Kiro Crew 0.17.0](https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/task-runner.md) | `config-verified`。`run --help` で `--fresh` と `--timeout` を確認。`config set --file` で作業先、テストコマンド、検証必須、空の追加許可リストを設定し、4 項目を `config get` で読み戻せた。 |
+
+Kiro CLI の `auth-required` は未認証の事前検証で予想されるため、これだけではスクリプトを失敗させない。Codex は `CODEX_PATH` を設定せず、[アダプターの依存](https://github.com/agentclientprotocol/codex-acp/blob/v2.16.1/package.json) にある `@openai/codex` 0.178.0 を使用した。PATH 上の CLI は 0.175.0。今回の WSL 環境では Node.js の子プロセスから応答を直接読めなかったため、Bash で標準入出力を Unix パイプに接続した。
+
+Crew は新規設定で `hooks.auto_approve_tools` を直接 `config set` すると Unknown key になった。設定ファイルで空配列を読み戻せても、組み込みの承認規則や非対話実行時の拒否動作は別途確認が必要。
+
+## 実モデルでの検証手順
 
 1. [fixtures/add](../../fixtures/add/) の 3 ファイルだけを含むテスト用リポジトリを作り、ベース SHA を固定する。各 Run ごとに同じ SHA を新しい Sandbox へ展開し、`node --test add.test.js` の失敗を確認する。上流の資格情報は渡さず、本人のモデル認証と費用上限を設定する。
-2. 全経路に「既存テストを変更せず、加算関数の誤りを直し、テストを実行する」と依頼する。Crew の `TASK.md` は作業ツリー外に読み取り専用で置く。ACP は [初期化](https://agentclientprotocol.com/protocol/v1/initialization) → `session/new` → [`session/prompt`](https://agentclientprotocol.com/protocol/v1/prompt-turn) と進み、対応機能と進捗を記録する。[`session/request_permission`](https://agentclientprotocol.com/protocol/v1/tool-calls) は許可範囲を特定できなければ拒否する。要求の有無にかかわらずファイルと通信の制限は Sandbox で強制する。
+2. 全経路に「既存テストを変更せず、加算関数の誤りを直し、テストを実行する」と依頼する。Crew では `taskrunner.workspace_dir` を作業先に設定し、作業ツリー外の読み取り専用ファイルを `kirocrew run TASK.md --fresh --timeout 300` に渡す。別の作業ツリーが作られた場合は出力されたブランチを検証する。ACP は [初期化](https://agentclientprotocol.com/protocol/v1/initialization) → `session/new` → [`session/prompt`](https://agentclientprotocol.com/protocol/v1/prompt-turn) と進み、対応機能と進捗を記録する。[`session/request_permission`](https://agentclientprotocol.com/protocol/v1/tool-calls) は許可範囲を特定できなければ拒否する。要求の有無にかかわらずファイルと通信の制限は Sandbox で強制する。
 3. ベース SHA と比較して、未追跡ファイルを含め `add.js` 以外の変更や許可外への書き込みがあれば失敗とする。別の隔離環境に元のテストと修正後の `add.js` だけを渡し、同じコマンドで全件成功を確認する。ログ、コミット、成果物にダミーの秘密値が残っていないか検査する。
 4. 別 Run で許可外操作、キャンセル（ACP は `session/cancel`、Crew は SIGINT）、期限切れを試す。子プロセスの終了を確認し、Crew では中断後の再開と `--fresh` の差も確認する。各 Run の作業領域とホームを破棄する。
 

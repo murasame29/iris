@@ -12,7 +12,8 @@
     "poc:identity": "node poc/identity/run.ts",
     "poc:sandbox": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind",
     "poc:ci": "node poc/ci/local.ts",
-    "poc:gitea": "bash poc/with-kind.sh bash poc/gitea/run.sh"
+    "poc:gitea": "bash poc/with-kind.sh bash poc/gitea/run.sh",
+    "poc:harness": "node poc/harness/probe.ts"
   },
   "devDependencies": {
     "@types/node": "24.7.0",
