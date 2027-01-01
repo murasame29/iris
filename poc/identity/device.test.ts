@@ -167,3 +167,20 @@ test("denial, expiry, malformed tokens and unexpected responses never fall back 
   await assert.rejects(deviceRead(repo, clientId), /期限切れ/);
   assert.equal(calls.length, before + 2);
 });
+
+test("GitHub's initial HTTP 400 for disabled device flow explains the setting without exposing the response", async t => {
+  const { answers, calls, replies, terminal } = offline(t);
+  for (const status of [400, 200]) {
+    answers.unshift("OWNER");
+    replies.push(Response.json({ error: "device_flow_disabled", error_description: "dummy-secret",
+      error_uri: "https://example.invalid" }, { status }));
+    await assert.rejects(deviceOwner(repo, clientId), error => error instanceof Error
+      && /Enable Device Flow.*Save changes/.test(error.message) && !/dummy-secret|example.invalid/.test(error.message));
+  }
+  answers.unshift("OWNER");
+  replies.push(Response.json(challenge, { status: 400 }));
+  await assert.rejects(deviceOwner(repo, clientId), /認証に失敗/);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(c => c.url === login + "/code"));
+  assert.doesNotMatch(terminal(), /AAAA-1111/);
+});

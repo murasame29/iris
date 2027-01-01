@@ -38,6 +38,8 @@ HTTP モックで権限変更から 2 秒後にリポジトリが 404 になる�
 4. 2 行目は管理設定を再確認してから、本人の対話端末で `OWNER` の入力を待つ。自分で開始した検証であることを確かめ、表示されるコードを本人が [GitHub のデバイス画面](https://github.com/login/device) に入力する。アカウント、App、読み取り権限を確認して認可する。コードやトークンを共有しない。
 5. [管理者の確認処理](owner.ts) は App の User Access Token で毎回、本人 ID、インストール、アクセス可能なリポジトリ 1 件、固定 SHA の `add.js` を照合する。GitHub CLI はファイル取得には使わない。一度でも照合に失敗すれば以降のアクセスを拒否する。成功時は固定処理でローカル Gitea CI を実行し、Sandbox を削除して差分を復元する。モデル呼び出しと GitHub への push は行わない。最終出力は `ownerCheck: passed`、`twoIdentities: not tested`、`revocation: not tested` となる。
 
+コードが出る前に `device_flow_disabled` が返る場合は、App の General で **Enable Device Flow** にチェックを入れ、ページ下部の **Save changes** を押して再実行する。管理設定の API ではこのチェックの状態を判定できない。
+
 App のトークンは管理プロセス内だけで使う。検証後は [GitHub の認可済み App 一覧](https://github.com/settings/apps/authorizations) から検証用の認可を取り消せる。
 
 ## ブラウザで認可して一度に測る

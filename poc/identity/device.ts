@@ -5,24 +5,31 @@ import { fixtureSha, github, type Actor, type Read } from "./github.ts";
 const verify = "https://github.com/login/device";
 const exchange = "https://github.com/login/oauth/access_token";
 const expired = "GitHub の認証コードが期限切れです。";
+const disabled = "GitHub App の General で Enable Device Flow にチェックを入れ、Save changes を押してください。";
 const invalid = "GitHub App のデバイス認証に失敗しました。";
 type Operator = Actor | "OWNER";
 
 async function post(url: string, form: Record<string, string>, signal: AbortSignal) {
+  let status, result;
   try {
     const response = await fetch(url, {
       method: "POST", redirect: "error", cache: "no-store", credentials: "omit",
       headers: { Accept: "application/json" }, body: new URLSearchParams(form),
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     });
-    if (response.status !== 200 || response.redirected) throw Error();
-    const result = await response.json();
+    status = response.status;
+    if ((status !== 200 && status !== 400) || response.redirected) throw Error();
+    result = await response.json();
     if (!result || typeof result !== "object" || Array.isArray(result)) throw Error();
-    return result;
   } catch {
     // Network errors and malformed JSON may include codes or tokens.
     throw Error(invalid);
   }
+  // GitHub reports a disabled app at the initial endpoint as HTTP 400.
+  // Never display error_description, error_uri, or the response itself.
+  if (result.error === "device_flow_disabled" && !("access_token" in result)) throw Error(disabled);
+  if (status !== 200) throw Error(invalid);
+  return result;
 }
 
 async function authorize(actor: Operator, client_id: string, signal: AbortSignal): Promise<string> {
@@ -59,7 +66,6 @@ async function authorize(actor: Operator, client_id: string, signal: AbortSignal
       }
       if (result.error === "expired_token") break;
       if (result.error === "access_denied") throw Error("GitHub で認証が拒否されました。");
-      if (result.error === "device_flow_disabled") throw Error("GitHub App の Device Flow を有効にしてください。");
       throw Error(invalid);
     }
     if (result.token_type !== "bearer" || result.scope !== "" || result.expires_in !== 28800
