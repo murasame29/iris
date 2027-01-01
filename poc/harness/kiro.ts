@@ -16,8 +16,8 @@ const request = (id: number, method: string, params: object) => ({ jsonrpc: "2.0
 const instruction = "Two addition tests failed. Fix only the arithmetic operator in add.js. " +
   "Return the exact file, preserving formatting. No Markdown, comments, explanation or tools.\n" + source;
 
-type Mode = "check" | "once";
-type Status = "ready" | "matched" | "mismatch" | "denied" | "agent-unconfirmed" | "protocol-error"
+type Mode = "check" | "once" | "cancel";
+type Status = "ready" | "cancelled" | "matched" | "mismatch" | "denied" | "agent-unconfirmed" | "protocol-error"
   | "auth-required" | "timeout" | "output-limit" | "invalid-agent" | "failed";
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -30,6 +30,7 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
   let sessionId = "";
   let answer = "";
   let prompts = 0;
+  let cancelling = false;
   send(request(1, "initialize", { protocolVersion: 1, clientCapabilities: {} }));
 
   function accept(event: unknown): Status | undefined {
@@ -49,7 +50,7 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
       if (update.sessionUpdate === "agent_message_chunk") {
         if (stage !== 3 || !record(update.content) || update.content.type !== "text"
             || typeof update.content.text !== "string") return "protocol-error";
-        answer += update.content.text;
+        if (!cancelling) answer += update.content.text;
       }
       return;
     }
@@ -71,12 +72,19 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
       send(request(3, "session/prompt", { sessionId, prompt: [{ type: "text", text: instruction }] }));
       return;
     }
+    if (mode === "cancel") return cancelling && result.stopReason === "cancelled" ? "cancelled" : "failed";
     if (result.stopReason !== "end_turn") return "failed";
     return answer === fixed || answer === fixed.slice(0, -1) ? "matched" : "mismatch";
   }
   let done: Status | undefined;
   return {
     get prompts() { return prompts; },
+    cancel() {
+      if (mode !== "cancel" || stage !== 3 || done || cancelling) return;
+      cancelling = true;
+      answer = "";
+      send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
+    },
     get candidate() {
       if (done === "matched") return answer.endsWith("\n") ? answer : answer + "\n";
     },
@@ -116,13 +124,20 @@ export async function probeKiro(mode: Mode): Promise<KiroResult> {
     return await new Promise<KiroResult>(resolve => {
       const child = spawn(cli, ["acp", "--agent-engine", "v2", "--agent", agent.name, "--trust-tools="],
         { cwd, env, detached: true, stdio: ["pipe", "pipe", "ignore"] });
-      const turn = conversation(cwd, mode, message => { child.stdin.write(JSON.stringify(message) + "\n"); });
+      let cancellation: NodeJS.Timeout | undefined;
+      const turn = conversation(cwd, mode, message => {
+        child.stdin.write(JSON.stringify(message) + "\n");
+        if (mode === "cancel" && "method" in message && message.method === "session/prompt") {
+          cancellation = setTimeout(() => turn.cancel(), 250);
+        }
+      });
       let status: Status | undefined;
       let bytes = 0, buffer = "";
       const timer = setTimeout(() => finish("timeout"), 60_000);
       function finish(value: Status) {
         if (status) return;
         status = value;
+        clearTimeout(cancellation);
         if (child.pid) {
           try { process.kill(-child.pid, "SIGKILL"); } catch { /* process already exited */ }
         }
@@ -143,6 +158,7 @@ export async function probeKiro(mode: Mode): Promise<KiroResult> {
       });
       child.once("close", () => {
         clearTimeout(timer);
+        clearTimeout(cancellation);
         resolve({ status: status ?? "failed", prompts: turn.prompts, candidate: turn.candidate });
       });
     });
@@ -153,15 +169,17 @@ export async function probeKiro(mode: Mode): Promise<KiroResult> {
 
 if (import.meta.main) {
   const [flag, ...other] = process.argv.slice(2);
-  if (other.length || (flag !== "--check-agent" && flag !== "--included-credits-only")) {
-    console.error("Use --check-agent or --included-credits-only after verifying the Kiro account limits.");
+  const mode = flag === "--check-agent" ? "check" : flag === "--included-credits-only" ? "once"
+    : flag === "--cancel-included-credits" ? "cancel" : undefined;
+  if (other.length || !mode) {
+    console.error("Use --check-agent, --included-credits-only or --cancel-included-credits after verifying Kiro account limits.");
     process.exitCode = 2;
   } else {
     const start = Date.now();
     try {
-      const { status, prompts } = await probeKiro(flag === "--check-agent" ? "check" : "once");
+      const { status, prompts } = await probeKiro(mode);
       console.log(JSON.stringify({ status, prompts, elapsedMs: Date.now() - start }));
-      if (!["ready", "matched"].includes(status)) process.exitCode = 1;
+      if (status !== { check: "ready", once: "matched", cancel: "cancelled" }[mode]) process.exitCode = 1;
     } catch {
       console.error("Kiro probe failed. Do not retry automatically.");
       process.exitCode = 1;

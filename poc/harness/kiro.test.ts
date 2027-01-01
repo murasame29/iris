@@ -12,7 +12,7 @@ function update(text: string, sessionId = "sess-1") {
   return { jsonrpc: "2.0", method: "session/update",
     params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } };
 }
-function start(mode: "once" | "check" = "once") {
+function start(mode: "once" | "check" | "cancel" = "once") {
   const sent: object[] = [];
   const turn = conversation("/scratch", mode, msg => sent.push(msg));
   assert.equal(turn.receive(response(1, { protocolVersion: 1 })), undefined);
@@ -83,4 +83,31 @@ test("a permission request cancels the turn without granting or exposing any too
     { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "sess-1" } },
     response(9, { outcome: { outcome: "cancelled" } }),
   ]);
+});
+
+test("the cancel probe requests cancellation once and requires an explicit stop acknowledgement", () => {
+  for (const stopReason of ["cancelled", "end_turn", "refusal"]) {
+    const { sent, turn } = start("cancel");
+    turn.cancel();
+    assert.equal(sent.length, 2);
+    turn.receive(response(2, session));
+    turn.receive(update(fixed));
+    turn.cancel();
+    turn.cancel();
+    assert.deepEqual(sent.slice(3), [
+      { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "sess-1" } },
+    ]);
+    turn.receive(update("late content"));
+    assert.equal(turn.receive(response(3, { stopReason })), stopReason === "cancelled" ? "cancelled" : "failed");
+    assert.equal(turn.candidate, undefined);
+    assert.equal(turn.prompts, 1);
+  }
+});
+
+test("an unsolicited cancel or a completed prompt cannot satisfy the cancellation test", () => {
+  const { turn, sent } = start("cancel");
+  turn.receive(response(2, session));
+  assert.equal(turn.receive(response(3, { stopReason: "cancelled" })), "failed");
+  turn.cancel();
+  assert.equal(sent.length, 3);
 });

@@ -31,3 +31,15 @@ node poc/harness/kiro.ts --included-credits-only
 ## 2027-01-01 の実測
 
 WSL2 で Kiro CLI 2.37.0 の v2 エンジンを使った。`--check-agent` は 4,366 ms で `ready`、送信 0 件。別の実行では `session/prompt` を 1 件送り、6,245 ms で `matched`。いずれもプロセス起動からの経過時間。応答は `return a + b;` に直したファイルと一致した。実モデルの識別子と、この 1 回だけの消費クレジットは取得していない。
+
+## 実行中のキャンセルを検証する
+
+新しいモデル依頼を 1 件使うため、上記と同じ条件で実行する。中止しても消費クレジットが 0 になる保証はない。
+
+```sh
+node poc/harness/kiro.ts --cancel-included-credits
+```
+
+依頼送信から 250 ms 後に [ACP の session/cancel](https://agentclientprotocol.com/protocol/v1/prompt-turn) を同じセッションへ 1 回だけ送る。応答が `stopReason: cancelled` なら合格。通常終了、応答前のプロセス終了、期限切れは不合格にする。中止後に届いた本文も修正案として返さない。
+
+2027-01-01 の実測では、依頼 1 件に対し CLI がキャンセルを通知し、起動から終了まで 4,702 ms だった。プロバイダー側の処理終了時刻や消費量は未確認。
