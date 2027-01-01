@@ -2,7 +2,7 @@
 
 Kubernetes 上で動くセルフホスト型の開発エージェント基盤。依頼ごとに Codex、Kiro CLI、Kiro Crew を選び、クラスタ内の Git と CI で修正を繰り返す。依頼者が確認した変更だけを、本人の権限で GitHub に提出することを目指す。
 
-現在は [M0 技術検証](https://github.com/murasame29/iris/issues/1)。固定の編集処理または Kiro CLI の修正案を Agent Sandbox で適用し、Gitea Actions で検証できる。Web UI と常駐サービスは未実装。
+現在は [M0 技術検証](https://github.com/murasame29/iris/issues/1)。Kiro CLI、ローカル推論の Codex ACP、テスト用セッションを使う Kiro Crew で、加算の修正から Gitea Actions の再テストと差分復元まで確認した。Web UI と常駐サービスは未実装。
 
 ## 最初の動作確認
 
@@ -22,18 +22,20 @@ npm run poc:ci
 
 | Issue | 確認できた範囲 | 残っている確認 |
 | --- | --- | --- |
-| [#2 本人権限](poc/identity/) | 疑似 ID による所有者の検査、失効後の配信停止・差分破棄、照会失敗時の拒否 | 検証用 GitHub App と 2 人の実アカウントでの権限剥奪 |
-| [#3 Agent Sandbox](poc/sandbox/) | kind で [起動前の通信制御](poc/network/) と 2 Run の作業領域の分離を確認。正常終了・キャンセル・期限切れの回収、[Controller の権限、イメージと起動コマンドの制限](poc/sandbox/#controller-に付与する権限) を実測 | 本番候補の CNI とランタイムでの分離、許可するテンプレートの運用方法 |
-| [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) で失敗→修正→成功。ローカルで 0 件・スキップ・古い SHA・ワークフロー改変の拒否、修正 SHA からの復元 | [互換性比較](poc/gitea/compatibility.md) で残った成果物の権限・破棄と GitHub 側での実測 |
-| [#5 ハーネス](poc/harness/) | [Kiro CLI の Pod 内起動、WSL からの読み取り・修正・テストと途中キャンセル](poc/harness/kiro-pod.md)、Codex ACP v1 初期化、[Kiro Crew の実行計画](poc/harness/crew-plan.md)、[Kiro CLI の実モデルで修正案と中止応答を確認](poc/harness/kiro.md) | 3 経路を同一タスクで実測 |
-| [#6 通し検証](poc/e2e/) | Kiro CLI と固定処理で CI 失敗から修正、再テスト、Sandbox 回収、差分復元まで確認。固定処理でキャンセルと上限停止も確認 | GitHub App の実認証と Sandbox 内での 3 種のハーネス実行 |
+| [#2 本人権限](poc/identity/) | 所有者の照合、失効時の配信停止と差分破棄。[ブラウザ認可から失効測定までの手順](poc/identity/#ブラウザで認可して一度に測る) をオフラインで試験 | 検証専用の GitHub App と 2 人の本人認可で失効の反映時間を測る |
+| [#3 Agent Sandbox](poc/sandbox/) | [起動前の通信制御](poc/network/)、2 Run の分離と回収、Controller の権限と Pod 定義の制限。[gVisor の実機試験](poc/sandbox/#gvisor-の検証) ではループバックだけを許可 | サポート対象のランタイムと運用環境の CNI で検証 |
+| [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) の失敗・成功・スキップ、ジョブ権限、成果物の権限剥奪と削除を確認。署名付き URL は削除まで再利用できた | [互換性比較](poc/gitea/compatibility.md) の GitHub 側の実測、期限切れと物理削除 |
+| [#5 ハーネス](poc/harness/) | [Pod 内の Codex ACP](poc/harness/codex-local.md)、[Kiro CLI の実モデルと MCP](poc/harness/kiro-pod.md)、[Kiro Crew の再試行と再開](poc/harness/crew-exec.md) | Crew 標準の実モデル接続、許可外操作と期限切れの比較 |
+| [#6 通し検証](poc/e2e/) | Kiro CLI、Codex ACP、Crew の TaskRunner と固定処理で修正・再テスト・差分復元に成功。Crew のセッションは合成。途中停止・上限停止と内部 push 直前の失効も確認 | GitHub App の実認証、Crew 標準のセッションで再現 |
 | [#7 設計判断](docs/adr/0001-m0.md) | 構成案と再検討条件を記録 | #2〜#6 の結果に基づく採否と M1 着手の判断 |
 
-[通し検証](poc/e2e/) は `npm run poc:e2e` で実行できる。途中停止は `npm run poc:e2e -- cancel`、再修正上限は `npm run poc:e2e -- exhaust` で検証する。
+[通し検証](poc/e2e/) は `npm run poc:e2e` で実行できる。途中停止は `npm run poc:e2e -- cancel`、再修正上限は `npm run poc:e2e -- exhaust` で検証する。権限剥奪は `npm run poc:e2e -- revoke` で模擬できる。
 
 これらのコマンドと `npm run poc:sandbox`、`npm run poc:gitea` は Docker、flock、kind v0.33.0、kubectl、curl、ネットワーク接続を使う。WSL2（Linux x86_64）で指定版の kind がない場合は、公式バイナリを一時取得して SHA-256 を照合する。新規 kind ノード内に検証用の CNI 設定を追加する。同じ作業ツリーの検証は 1 件ずつ実行し、専用 kubeconfig で作った一時クラスタを終了時に削除する。追加の依存関係と強制終了時の手順は [Sandbox](poc/sandbox/#権限と片付け) と [Gitea](poc/gitea/) を参照。GitHub App への接続は [明示的な検証手順](poc/identity/) でのみ有効になる。
 
-[Kiro CLI を使う通し検証](poc/e2e/) は明示的に `--kiro-included-credits` を指定した場合のみモデルを呼ぶ。WSL 側で認証し、検証した修正案だけを Sandbox に渡す。依頼 1 件分のクレジットを消費し得る。課金上限は CLI の外で確認する。
+ローカル推論は起動済みの Ollama と指定版のモデルが必要。単独の Codex Sandbox は `npm run poc:codex-local`、内部 CI と接続する場合は `npm run poc:e2e -- success --codex-local` または `npm run poc:e2e -- success --crew-local` を使う。利用条件と検証範囲は [通し検証の手順](poc/e2e/#ローカルモデルで実行する) を参照。
+
+[Kiro CLI を使う通し検証](poc/e2e/) は明示的に `--kiro-included-credits` を指定した場合のみモデルを呼ぶ。WSL 側で認証し、検証した修正案だけを Sandbox に渡す。Kiro Free のプラン内残量が不明または 1 クレジット未満なら停止する。依頼は 1 件まで。残量は推定値で、課金上限は CLI の外で確認する。
 
 [Kiro 専用 Sandbox](poc/harness/kiro-pod.md) は `npm run poc:kiro-pod` で、未認証 CLI の起動と固定サンプルのテストを行う。`-- --kiro-included-credits` を加えると Kiro Free の残量を調べ、WSL 側の実モデルに Pod 内の読み取り・修正・再テストを依頼する。どちらも Pod の外向き通信を遮断する。
 

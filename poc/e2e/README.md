@@ -55,6 +55,7 @@ WSL2 で [Gitea の実機検証](../gitea/) と同じ構成と [Agent Sandbox v1
 
 | 条件 | Task ID / Iris Run ID | 内部コミットと CI | 終了時の確認 |
 | --- | --- | --- | --- |
+| Kiro CLI・push 直前の再認可 | `46269b5b-1c9c-43f2-aa1f-8418bcb18caa` / `f44ea371-583f-4c8b-9ac1-ef3e6ed76af2` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。残枠確認と修正案の照合に 14,171 ms。依頼 1 件。再認可と差分復元に成功 |
 | Kiro Crew・TaskRunner とローカル推論 | `35c54279-3723-4cd7-a4fb-7adbd87ea9d5` / `b61a2e05-8ab8-4b35-b71a-a5ccfc0598cb` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。推論 1 件、96 トークン、TaskRunner の確認を含め 14,368 ms。合成セッションを使用。差分を復元 |
 | Codex ACP・ローカル推論 | `b5054917-20df-4135-b729-8f7fdb56dd83` / `4eee12aa-6781-4782-8b05-495a1fca5c16` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。推論 1 件、96 トークン、ACP 起動から外部再検証まで 3,701 ms。追加要求 1 件を拒否し、差分を復元 |
 | Runner 起動中の失効 | `0ec6c49c-5f13-4fd5-b158-3a0d9078bc1c` / `82d6bf1f-9729-4fcc-8281-f0693a0e1b85` | 1 で 0/2 成功。修正の push を拒否し、2 台目の Runner を削除 | `revoked`。内部ブランチは `327dc49` のまま。次の CI と成果物なし |
