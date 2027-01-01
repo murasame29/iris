@@ -23,8 +23,11 @@ kind create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --wait 90s
 docker image save --platform=linux/amd64 "${images[@]}" -o "$tmp/lab.tar"
 kind load image-archive --name "$cluster" "$tmp/lab.tar"
 k() { kubectl --context "kind-$cluster" "$@"; }
+k create -f network.yaml
 k create -f gitea.yaml
-k wait --for=condition=Ready pod/gitea --timeout=90s
+k wait --for=condition=Ready pod/gitea pod/iris-blocked --timeout=90s
+k exec iris-blocked -- node -e 'fetch("http://iris-blocked:3000/", {signal: AbortSignal.timeout(5000)})
+  .then(r => r.text()).then(body => require("node:assert/strict").equal(body, "iris-blocked"))'
 kubectl --context "kind-$cluster" port-forward --address 127.0.0.1 svc/gitea :3000 >"$tmp/port" 2>&1 &
 forward=$!
 for _ in {1..50}; do
@@ -65,6 +68,7 @@ run_case() {
   git commit -qm "$2"
   sha=$(git rev-parse HEAD)
   runner=$(k create -f "$here/runner.yaml" -o name)
+  k wait --for=condition=Ready "$runner" --timeout=60s
   git push -q origin main
   for _ in {1..90}; do
     run=$(api "$repo/actions/runs" | jq -c --arg sha "$sha" '.workflow_runs[] | select(.head_sha==$sha)')
@@ -82,6 +86,7 @@ run_case() {
   if [[ $expected = success ]]; then grep -q '# pass 2$' "$tmp/log"; else grep -q '# fail 2$' "$tmp/log"; fi
   jq -e --arg expected "$expected" '(.conclusion // .status)==$expected' <<<"$run" >/dev/null
   k wait --for=jsonpath='{.status.phase}'=Succeeded "$runner" --timeout=30s
+  k logs "$runner" -c job | grep -Fx 'IRIS_NETWORK iris-blocked:3000 timed out'
   k delete "$runner" --wait
 }
 run_case failure "Broken addition"

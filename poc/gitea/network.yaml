@@ -1,0 +1,62 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iris-runner
+spec:
+  podSelector:
+    matchLabels: {app: iris-runner}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: gitea}
+      ports:
+        - {protocol: TCP, port: 3000}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+---
+# Same port as Gitea, different destination. Only the runner should time out.
+apiVersion: v1
+kind: Service
+metadata:
+  name: iris-blocked
+spec:
+  selector: {app: iris-blocked}
+  ports:
+    - {port: 3000}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: iris-blocked
+  labels: {app: iris-blocked}
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: control
+      image: docker.io/library/node:24
+      imagePullPolicy: Never
+      command: ["node", "-e"]
+      args:
+        - require('node:http').createServer((_, res) => res.end('iris-blocked')).listen(3000)
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      readinessProbe:
+        httpGet: {path: /, port: 3000}
+        periodSeconds: 1
