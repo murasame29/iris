@@ -10,8 +10,10 @@
 | --- | --- | --- | --- |
 | Sandbox の隔離 | `iris-m0/run-*` | 対照用の許可先 IP の TCP 8080 | `iris-test` |
 | 内部 CI | `default/iris-runner-*` | Gitea Pod の IP の TCP 3000 | `iris-runner` |
-| Kiro CLI の起動 | `iris-m0/run-*` | なし | `iris-kiro` |
+| Kiro CLI と Codex ACP の専用 Sandbox | `iris-m0/run-*` | なし | `iris-kiro` |
 | 通し検証の編集 | `iris-m0/run-*` | なし | `iris-editor` |
+
+内部 CI と Codex の通し検証では `ci-harness` 設定で Runner から Gitea への接続だけを許可し、Codex 専用 Sandbox の外向き接続はすべて拒否する。
 
 カーネルがルールを受理した後だけインターフェースに識別子を付ける。処理に失敗したら ADD を失敗させる。Pod 内の最初の固定処理も識別子が一致しなければ終了する。Pod には NET_ADMIN 権限もノードの管理情報も渡さない。ネットワーク名前空間の消滅とともにルールは消え、追加した CNI 設定と実行ファイルはクラスタ削除時に消える。
 

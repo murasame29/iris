@@ -48,12 +48,16 @@ set -eu
 [[ ! -v IRIS_TOKEN_A && ! -v IRIS_TOKEN_B && ! -v IRIS_TEST_REPO && ! -v GITHUB_TOKEN && ! -v KUBECONFIG ]]
 expect() { read -r -t 3 line && [[ "$line" == "$1" ]]; }
 expect '${Buffer.from(fixture).toString("base64")}'
+echo before-push >&3
+expect push
 echo '${summary("1", base, 0)}' >&3
 expect fix
 echo sandbox-ready >&3
 expect proceed
 echo edit-complete >&3
 expect publish
+echo before-push >&3
+expect push
 echo '${summary("2", sha, 2)}' >&3
 expect restore
 printf '%s\\n' '${JSON.stringify({ sha, patch: expectedPatch })}' >&3
@@ -67,7 +71,7 @@ printf '%s\\n' '${JSON.stringify({ sha, patch: expectedPatch })}' >&3
     ], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", stdoutFd, stderrFd], env: {
       HOME: dir, PATH: dir, TMPDIR: dir, IRIS_TEST_REPO: "iris/fixture", IRIS_TEST_SHA: "a".repeat(40),
       IRIS_ID_A: "1", IRIS_ID_B: "2", IRIS_TOKEN_A: "ghu_dummy_a", IRIS_TOKEN_B: "ghu_dummy_b",
-      GITHUB_TOKEN: "dummy-secret", KUBECONFIG: "dummy-secret", REVOKE_AT: revoke ? "6" : "0",
+      GITHUB_TOKEN: "dummy-secret", KUBECONFIG: "dummy-secret", REVOKE_AT: revoke ? "8" : "0",
     } });
     closeSync(stdoutFd);
     closeSync(stderrFd);

@@ -15,7 +15,7 @@ config=$(cat)
 result=$(jq -ce '.prevResult | select(.cniVersion == "0.3.1")' <<<"$config")
 mode=$(jq -er '.irisMode' <<<"$config")
 ip=$(jq -er '.irisAddress' <<<"$config")
-[[ $mode = ci || $mode = test || $mode = kiro ]] || fail
+[[ $mode = ci || $mode = ci-harness || $mode = test || $mode = kiro ]] || fail
 [[ $ip =~ ^10\.244\.0\.([1-9][0-9]{0,2})$ && ${BASH_REMATCH[1]} -le 254 ]] || fail
 namespace= name=
 IFS=';' read -ra params <<<"${CNI_ARGS:-}"
@@ -29,14 +29,14 @@ done
 permit=
 case "$namespace/$name" in
   default/iris-runner-*)
-    [[ $mode = ci ]] || fail
+    [[ $mode = ci || $mode = ci-harness ]] || fail
     profile=iris-runner
     permit="ip daddr $ip tcp dport 3000 accept" ;;
   iris-m0/run-*)
     if [[ $mode = test ]]; then
       profile=iris-test
       permit="ip daddr $ip tcp dport 8080 accept"
-    elif [[ $mode = kiro ]]; then
+    elif [[ $mode = kiro || $mode = ci-harness ]]; then
       profile=iris-kiro
     else
       profile=iris-editor

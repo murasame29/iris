@@ -11,7 +11,7 @@ const config = { irisAddress: allowed, irisMode: "test", prevResult: { cniVersio
 
 test("the installer rejects other clusters, unsupported profiles and malformed addresses", () => {
   for (const args of [
-    ["existing", "test", allowed], ["iris-gitea-000000000000", "kiro", allowed], ["iris-m0-000000000000", "ci", allowed],
+    ["iris-m0-000000000000", "ci-harness", allowed], ["existing", "test", allowed], ["iris-gitea-000000000000", "kiro", allowed], ["iris-m0-000000000000", "ci", allowed],
     ["iris-gitea-000000000000", "test", allowed], ["iris-gitea-000000000000", "ci", "127.0.0.1"],
     ["iris-m0-000000000000", "test", "10.244.0.255"], ["iris-m0-000000000000", "test", allowed + ";"],
   ]) {
@@ -38,7 +38,8 @@ test("ADD requires valid metadata and a private network namespace, DEL is idempo
     }
   }
   assert.deepEqual(JSON.parse(invoke("allowed").stdout), config.prevResult);
-  for (const result of [invoke("run-a"), invoke("run-a", { irisMode: "ci" }), invoke("run-a", { irisMode: "kiro" }),
+  for (const result of [invoke("run-a"), invoke("run-a", { irisMode: "ci" }), invoke("run-a", { irisMode: "ci-harness" }), invoke("run-a", { irisMode: "kiro" }),
+    invoke("iris-runner-x", { irisMode: "ci-harness" }, "ADD", "default"),
     invoke("iris-runner-x", { irisMode: "ci" }, "ADD", "default"),
     invoke(""), invoke("allowed;K8S_POD_NAME=other"), invoke("allowed", { prevResult: null }),
     invoke("allowed", { irisAddress: allowed + " accept" }), invoke("allowed", { irisMode: "other" })]) {

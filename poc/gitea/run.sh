@@ -51,7 +51,9 @@ check_control() {
   .then(r => r.text()).then(body => require("node:assert/strict").equal(body, "iris-blocked"))' "$blocked_ip"
 }
 check_control
-bash "$here/../network/install.sh" "$cluster" ci "$git_ip"
+profile=ci
+if [[ $mode = --controlled && -n ${IRIS_LOCAL_ACP:-} ]]; then profile=ci-harness; fi
+bash "$here/../network/install.sh" "$cluster" "$profile" "$git_ip"
 aliases=$(jq -nc --arg git "$git_ip" --arg blocked "$blocked_ip" \
   '{spec:{hostAliases:[{ip:$git,hostnames:["gitea"]},{ip:$blocked,hostnames:["iris-blocked"]}]}}')
 k patch --local --type=merge -f runner.yaml -p "$aliases" -o json >"$tmp/runner.json"
@@ -120,7 +122,23 @@ run_case() {
   fi
   k logs "$runner" -c preflight
   check_control
-  git push -q origin main
+  if [[ $mode = --controlled ]]; then
+    local permission
+    printf 'before-push\n' >&3
+    read -r -t 45 permission
+    if [[ $permission = stop ]]; then
+      k delete "$runner" --wait
+      if [[ -n $base ]]; then
+        api "$repo/branches/main" | jq -e --arg sha "$(git rev-parse HEAD^)" '.commit.id==$sha' >/dev/null
+      else
+        [[ -z $(git ls-remote origin refs/heads/main) ]]
+      fi
+      echo "Push denied. Internal branch unchanged. Runner reclaimed."
+      exit 0
+    fi
+    [[ $permission = push ]]
+  fi
+  git push -q origin "$sha:refs/heads/main"
   for _ in {1..90}; do
     if [[ $(k get "$runner" -o jsonpath='{.status.phase}') = Failed ]]; then
       echo "Runner terminated without a CI result" >&2
@@ -185,7 +203,7 @@ if [[ $mode = --controlled ]]; then
         jq -cn --arg sha "$fixed" --rawfile patch "$tmp/expected.patch" '{sha:$sha,patch:$patch}' >&3
         echo "Restored matching patch from internal Git"
         exit 0 ;;
-      fix|cancel|fail-1|fail-2)
+      fix|codex-local|cancel|fail-1|fail-2)
         [[ $attempt -le 2 ]]
         node "$here/../e2e/edit.ts" "$cluster" "$command"
         if [[ $command = cancel ]]; then
@@ -195,7 +213,11 @@ if [[ $mode = --controlled ]]; then
         fi
         printf 'edit-complete\n' >&3
         read -r -t 45 permission
-        if [[ $permission = stop ]]; then exit 0; fi
+        if [[ $permission = stop ]]; then
+          api "$repo/branches/main" | jq -e --arg sha "$(git rev-parse HEAD)" '.commit.id==$sha' >/dev/null
+          echo "Publication denied. Internal HEAD unchanged."
+          exit 0
+        fi
         [[ $permission = publish ]]
         run_case observe "Fix addition" ;;
       *) exit 2 ;;

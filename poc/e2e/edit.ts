@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
 import { controllerManifest, installController } from "../sandbox/install.ts";
-import { editSandbox, namespace, networkGuard, networkPolicy } from "../sandbox/resources.ts";
+import { checkCodex } from "../harness/codex-local.ts";
+import { editSandbox, kiroImage, kiroSandbox, namespace, networkGuard, networkPolicy } from "../sandbox/resources.ts";
 import { fixture } from "../identity/github.ts";
 
 const guard = networkGuard("iris-editor");
 
 export async function edit(cluster: string, mode: string) {
   assert.match(cluster, /^iris-gitea-[a-f0-9]{12}$/);
-  assert.ok(["fix", "fail-1", "fail-2", "cancel"].includes(mode));
+  assert.ok(["fix", "codex-local", "fail-1", "fail-2", "cancel"].includes(mode));
+  const codex = mode === "codex-local";
+  const acp = process.env.IRIS_LOCAL_ACP;
+  assert.ok(codex ? acp?.startsWith("/") : !acp);
   const config = join(process.env.HOME!, "kubeconfig");
   assert.equal(process.env.KUBECONFIG, config);
   const kubectl = (args: string[], input?: string, captureError = false) => execFileSync("kubectl",
@@ -21,15 +25,16 @@ export async function edit(cluster: string, mode: string) {
   assert.match(kubectl(["config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}"]),
     /^https:\/\/127\.0\.0\.1:\d+$/);
   if (mode !== "fail-2") {
-    installController(kubectl, controllerManifest(), "editor");
+    installController(kubectl, controllerManifest(), codex ? "kiro" : "editor");
     kubectl(["create", "-f", "-"], JSON.stringify({ ...networkPolicy, spec: { ...networkPolicy.spec, egress: [] } }));
   }
 
   const source = readFileSync("add.js", "utf8");
-  assert.equal(source, mode === "fail-2" ? fixture + "// fail-1\n" : fixture);
+  assert.ok(source === (mode === "fail-2" ? fixture + "// fail-1\n" : fixture), "Unexpected fixture");
   const log = readFileSync(join(process.env.HOME!, "log"), "utf8");
-  assert.match(log, /Z # fail 2$/m);
-  kubectl(["create", "-f", "-"], JSON.stringify(editSandbox(new Date(Date.now() + 180_000))));
+  assert.ok(/Z # fail 2$/m.test(log), "Expected two failing fixture tests");
+  kubectl(["create", "-f", "-"], JSON.stringify(codex
+    ? kiroSandbox(new Date(Date.now() + 600_000)) : editSandbox(new Date(Date.now() + 180_000))));
   try {
     k("wait", "--for=condition=Ready", "sandbox/run-a", "--timeout=120s");
     const pod = k("get", "pods", "-l", "run=run-a", "-o", "name");
@@ -37,7 +42,7 @@ export async function edit(cluster: string, mode: string) {
     // Check actual egress independently of the CNI marker before sending source.
     const control = kubectl(["-n", "default", "get", "pod", "iris-blocked", "-o", "jsonpath={.status.podIP}"]);
     assert.match(control, /^10\.244\.\d+\.\d+$/);
-    for (let i = 0; i < 2; i++) {
+    if (!codex) for (let i = 0; i < 2; i++) {
       const result = k("exec", pod, "--", "sh", "-ec",
         guard + '\nif wget -T 2 -O - "$1" 2>&1; then exit 1; fi', "egress", "http://" + control + ":3000/");
       assert.match(result, /timed out/i);
@@ -48,13 +53,13 @@ export async function edit(cluster: string, mode: string) {
     const channel = createInterface({ input: process.stdin });
     try {
       writeSync(3, "sandbox-ready\n");
-      const decision = await channel.question("", { signal: AbortSignal.timeout(90_000) });
+      const decision = await channel.question("", { signal: AbortSignal.timeout(120_000) });
       if (mode === "cancel") {
         assert.equal(decision, "cancel");
         return;
       }
-      if (decision.startsWith("kiro ")) {
-        replacement = decision.slice(5);
+      if (decision.startsWith("model ")) {
+        replacement = decision.slice(6);
         assert.ok(mode === "fix" && replacement === Buffer.from(fixture.replace("a - b", "a + b")).toString("base64"),
           "Unexpected model candidate");
       } else {
@@ -62,6 +67,22 @@ export async function edit(cluster: string, mode: string) {
       }
     } finally {
       channel.close();
+    }
+    if (codex) {
+      assert.ok(acp);
+      const info = JSON.parse(k("get", pod, "-o", "json"));
+      assert.equal(info.spec.containers[0].image, kiroImage);
+      assert.equal(info.status.containerStatuses[0].restartCount, 0);
+      const execArgs = ["--kubeconfig", config, "--context", "kind-" + cluster, "-n", namespace, "exec"];
+      const candidate = await checkCodex((args, input) =>
+        execFileSync("kubectl", [...execArgs, ...(input === undefined ? [] : ["-i"]), pod, "--", ...args], {
+          timeout: 120_000, maxBuffer: 256 * 1024, encoding: "utf8",
+          stdio: [typeof input === "number" ? input : "pipe", "pipe", "pipe"],
+          input: typeof input === "string" ? input : undefined,
+        }), control, args => spawn("kubectl", [...execArgs, "-i", pod, "--", ...args], { stdio: "pipe" }), { acp });
+      assert.ok(candidate === source.replace("a - b", "a + b"));
+      writeFileSync("add.js", candidate);
+      return;
     }
     const candidate = kubectl(["-n", namespace, "exec", "-i", pod, "--", "sh", "-ec", `${guard}
       test "$(id -u)" = 10001
@@ -84,7 +105,7 @@ export async function edit(cluster: string, mode: string) {
     `, "fixture", mode], "# fail 2\n" + replacement + "\n" + source);
     const expected = mode === "fix" ? source.replace("a - b", "a + b") : source + "// " + mode + "\n";
     assert.ok(candidate === expected, "Unexpected Sandbox edit");
-    if (replacement) console.log("Applied verified Kiro edit inside Agent Sandbox");
+    if (replacement) console.log("Applied verified model edit inside Agent Sandbox");
     writeFileSync("add.js", candidate);
   } finally {
     k("delete", "sandbox/run-a", "--cascade=foreground", "--wait", "--timeout=60s");

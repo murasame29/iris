@@ -16,8 +16,8 @@ export type Inside = (args: string[], input?: string | number) => string;
 
 // Hash and transfer the same open file. Do not enumerate the install directory,
 // follow symlinks or include configuration, CLI state or a credential store.
-export async function stageBinaries(inside: Inside, kind: "kiro" | "codex" = "kiro") {
-  const acp = join(homedir(), ".local/lib/node_modules/@agentclientprotocol/codex-acp");
+export async function stageBinaries(inside: Inside, kind: "kiro" | "codex" = "kiro",
+  acp = join(homedir(), ".local/lib/node_modules/@agentclientprotocol/codex-acp")) {
   const files = kind === "kiro" ? binaries.map(([name, digest]) => [name, digest, join(homedir(), ".local/bin", name)]) : [
     ["codex-acp.mjs", "a9ba016bbf8fff2ff4f070bd9937d143660838f0612133dfb73793cc47291df3", join(acp, "dist/index.js")],
     ["codex", "fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4",
@@ -57,13 +57,13 @@ export function parseOffline(text: string) {
   return { version: "kiro-cli 2.37.0", settings: 3, prompts: 0, acp };
 }
 
-export function checkEgress(inside: Inside, control: string) {
+export function checkEgress(inside: Inside, control: string, port: 8080 | 3000 = 8080) {
   assert.match(control, /^10\.244\.0\.\d{1,3}$/);
   const first = inside(["node", "-e", `
-    const client = require("node:net").connect(8080, process.argv[1]);
+    const client = require("node:net").connect(Number(process.argv[2]), process.argv[1]);
     client.on("connect", () => process.exit(1));
     client.on("error", () => process.exit(2));
-    client.setTimeout(2000, () => { client.destroy(); console.log("timeout"); });`, control]);
+    client.setTimeout(2000, () => { client.destroy(); console.log("timeout"); });`, control, String(port)]);
   assert.equal(first.trim(), "timeout");
   console.log("Harness Pod: initial control connection timed out");
 }

@@ -156,7 +156,7 @@ test("a model edit is single-use, reauthorized and limited to the exact fixture 
   assert.equal(await run.next(job(0)), "fix");
   assert.equal(await run.next(job(0)), undefined);
   assert.equal(calls, 0);
-  assert.equal(await run.ready(), "kiro " + Buffer.from(fixed).toString("base64"));
+  assert.equal(await run.ready(), "model " + Buffer.from(fixed).toString("base64"));
   await assert.rejects(run.ready());
   assert.equal(await run.publish(), "publish");
   assert.equal(await run.next(job(1)), "stop");
@@ -184,11 +184,44 @@ test("tool use, missing or unexpected output, or mid-prompt revocation blocks th
 test("ambiguous flags and other scenarios cannot opt into a Kiro request", () => {
   const flag = "--kiro-included-credits";
   for (const args of [["cancel", flag], ["exhaust", flag], ["success", flag, flag],
-    ["success", "--kiro"], ["success", flag, "--other"]]) {
+    ["success", "--codex-local", flag], ["success", "--crew-local", "--codex-local"],
+    ["revoke", "--github"], ["revoke", "--codex-local"], ["cancel", "--crew-local"], ["success", "--kiro"], ["success", flag, "--other"]]) {
     const result = spawnSync(process.execPath, [join(import.meta.dirname, "run.ts"), "--kind", ...args],
       { env: { HOME: "/nonexistent", PATH: "/nonexistent" }, encoding: "utf8", timeout: 5000 });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /usage: node poc\/e2e\/run.ts/);
     assert.equal(result.stdout, "");
   }
+});
+
+test("a second authorization after Runner startup can block both import and corrected commits", async () => {
+  let active = false;
+  const access: Read = async actor => active ? read(actor) : { ok: false, reason: "no_access" };
+  const denied = controller("success", access);
+  assert.equal(await denied.beforePush(), "stop");
+  await assert.rejects(denied.beforePush());
+  active = true;
+  const run = controller("revoke", access);
+  assert.equal(await run.beforePush(), "push");
+  await assert.rejects(run.beforePush());
+  assert.equal(await run.next(job(0)), "fix");
+  assert.equal(await run.ready(), "proceed");
+  await assert.rejects(run.beforePush());
+  assert.equal(await run.publish(), "publish");
+  active = false;
+  assert.equal(await run.beforePush(), "stop");
+  active = true;
+  await assert.rejects(run.beforePush());
+  await assert.rejects(run.next(job(1, true)));
+  assert.deepEqual(await run.finish(), { state: "revoked", artifact: undefined });
+});
+
+test("the local Codex Sandbox cannot run a second inference on CI retry or redelivery", async () => {
+  const run = controller("success", read, undefined, true);
+  assert.equal(await run.next(job(0)), "codex-local");
+  assert.equal(await run.next(job(0)), undefined);
+  assert.equal(await run.ready(), "proceed");
+  assert.equal(await run.publish(), "publish");
+  assert.equal(await run.next(job(1)), "stop");
+  await assert.rejects(run.ready());
 });

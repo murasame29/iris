@@ -24,7 +24,7 @@ export function exactEdit(text: unknown): string {
 }
 
 function parse(text: string) {
-  try { return JSON.parse(text); } catch { throw Error("Invalid local Ollama response"); }
+  try { return JSON.parse(text); } catch { throw Error("Invalid local provider or worker response"); }
 }
 
 async function limited(response: Response) {
@@ -76,9 +76,11 @@ export async function localInference(input: unknown, send = fetch) {
 
 // The Pod sees a one-shot loopback provider. The host owns the Ollama endpoint
 // and forwards only a fixed prompt; no arbitrary URL, headers, tools or files.
-export async function checkCodex(inside: Inside, ip: string, start: (args: string[]) => ChildProcessWithoutNullStreams) {
-  checkEgress(inside, ip);
-  await stageBinaries(inside, "codex");
+export async function checkCodex(inside: Inside, ip: string, start: (args: string[]) => ChildProcessWithoutNullStreams,
+  gitea?: { acp: string }) {
+  if (gitea) checkEgress(inside, ip, 3000);
+  checkEgress(inside, ip, gitea ? 3000 : 8080);
+  await stageBinaries(inside, "codex", gitea?.acp);
   const base = prepareWorkspace(inside);
   console.log({ ...base, adapter: "codex-acp 2.16.1", codex: "0.178.0", model });
   const script = readFileSync(new URL("./codex-worker.mjs", import.meta.url), "utf8");
@@ -93,7 +95,7 @@ export async function checkCodex(inside: Inside, ip: string, start: (args: strin
   try {
     for await (const line of createInterface({ input: worker.stdout })) {
       if (completed || line.length > 4096) throw Error("Unexpected adapter message");
-      const record = JSON.parse(line);
+      const record = parse(line);
       if (!inference && record.event === "infer") {
         inference = await localInference(record.prompt);
         worker.stdin.end(inference.response + "\n");
@@ -111,6 +113,7 @@ export async function checkCodex(inside: Inside, ip: string, start: (args: strin
     console.log({ protocol: 1, mode: "read-only", prompts: 1, modelCalls: 1, tokens: inference.tokens,
       rejectedRequests: completed.rejected, passed: result.passed, external: "verified",
       elapsedMs: Math.round(performance.now() - started) });
+    return completed.source;
   } finally {
     clearTimeout(timeout);
     worker.stdin.destroy();
