@@ -51,6 +51,7 @@ check_control() {
   .then(r => r.text()).then(body => require("node:assert/strict").equal(body, "iris-blocked"))' "$blocked_ip"
 }
 check_control
+bash "$here/../network/install.sh" "$cluster" ci "$git_ip"
 aliases=$(jq -nc --arg git "$git_ip" --arg blocked "$blocked_ip" \
   '{spec:{hostAliases:[{ip:$git,hostnames:["gitea"]},{ip:$blocked,hostnames:["iris-blocked"]}]}}')
 k patch --local --type=merge -f runner.yaml -p "$aliases" -o json >"$tmp/runner.json"

@@ -5,6 +5,7 @@ import { closeSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, type Read } from "../identity/github.ts";
+import { networkGuard } from "../sandbox/resources.ts";
 import { controller, expectedPatch, parseJob } from "./run.ts";
 import { editSandbox } from "./edit.ts";
 
@@ -23,7 +24,15 @@ test("the isolated editor has a deadline, no credentials and no network server",
   assert.equal(pod.automountServiceAccountToken, false);
   assert.equal(pod.containers.length, 1);
   assert.equal(pod.securityContext.runAsNonRoot, true);
-  assert.doesNotMatch(JSON.stringify(pod), /httpd|hostPath|secretKeyRef|serviceAccountToken|readinessProbe/);
+  assert.doesNotMatch(JSON.stringify(pod), /httpd|httpGet|hostPath|secretKeyRef|serviceAccountToken/);
+  const editor = pod.containers[0];
+  for (const command of [editor.command, editor.readinessProbe.exec.command]) {
+    assert.ok(command[2].startsWith(networkGuard("iris-editor")));
+    const result = spawnSync("/bin/sh", ["-ec", "cat() { echo iris-test; }\n" + command[2]],
+      { env: { PATH: "" }, encoding: "utf8" });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Missing iris-editor network guard/);
+  }
 });
 
 test("malformed, skipped and mismatched Gitea summaries cannot start a repair", () => {

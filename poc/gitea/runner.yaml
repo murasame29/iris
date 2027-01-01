@@ -28,27 +28,32 @@ spec:
         - |
           import { createConnection } from "node:net";
           import { lookup } from "node:dns/promises";
-          import { setTimeout as sleep } from "node:timers/promises";
+          import { readFileSync } from "node:fs";
+          // The CNI writes this alias only after installing the egress rules.
+          const alias = readFileSync("/sys/class/net/eth0/ifalias", "utf8");
+          if (alias !== "iris-runner\n" && alias !== "iris-runner") throw Error("Missing Runner isolation marker");
           const ip = async name => (await lookup(name, { family: 4 })).address;
           const [allowed, blocked] = await Promise.all([ip("gitea"), ip("iris-blocked")]);
           if (allowed === blocked) throw Error("Invalid control address");
-          function probe(host) {
-            return new Promise(resolve => {
+          function probe(host, label, expected) {
+            return new Promise((resolve, reject) => {
               const socket = createConnection({ host, port: 3000 });
-              function done(result) { socket.destroy(); resolve(result); }
+              function done(result) {
+                socket.destroy();
+                if (result !== expected) reject(Error("Runner egress check failed: " + label + "=" + result));
+                else resolve(result);
+              }
               socket.setTimeout(2000, () => done("timeout"));
               socket.once("connect", () => done("connected"));
-              socket.once("error", error => done(error.code));
+              socket.once("error", error => done("error:" + error.code));
             });
           }
-          let consecutive = 0;
-          for (let i = 0; i < 8 && consecutive < 2; i++) {
-            const [git, control] = await Promise.all([probe(allowed), probe(blocked)]);
+          for (let i = 0; i < 2; i++) {
+            const [git, control] = await Promise.all([
+              probe(allowed, "gitea", "connected"), probe(blocked, "control", "timeout"),
+            ]);
             console.log("IRIS_NETWORK", "gitea=" + git, "control=" + control);
-            consecutive = git === "connected" && control === "timeout" ? consecutive + 1 : 0;
-            if (!consecutive) await sleep(1000);
           }
-          if (consecutive !== 2) throw Error("Runner egress check failed");
     - name: register
       image: docker.io/gitea/runner:6.2.1
       imagePullPolicy: Never

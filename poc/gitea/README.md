@@ -12,9 +12,11 @@
 
 [Runner](runner.yaml) はリポジトリ単位の [`--ephemeral` 登録](https://docs.gitea.com/runner/registration/) を使い、登録用の Secret は init コンテナだけにマウントする。毎回別の Pod と `emptyDir` を作り、UID 1000 で動くことと、前回の目印・登録用トークン・ServiceAccount トークン・Docker ソケットがないことを確認した。[ジョブトークン](https://docs.gitea.com/usage/actions/token-permissions/) で対象リポジトリの読み取りは HTTP 200、別の非公開リポジトリの読み取りと書き込みはともに HTTP 404 だった。
 
-[NetworkPolicy](network.yaml) は Runner の受信を拒否し、送信先は同じ名前空間の Gitea Pod の TCP 3000 だけに絞る。対照用 Pod が同じポートで応答することを実行前後に検査する。登録前の専用 init コンテナはトークンや作業領域をマウントせず、Gitea への TCP 接続成功と対照用 Pod への TCP 接続タイムアウトが 2 回連続するまで待つ。最大 8 回試して条件を満たせなければ Runner を登録しない。名前解決エラーや接続拒否は合格にしない。
+起動前に [CNI の処理](../network/) で Runner のネットワーク名前空間に nftables のルールを設定する。[NetworkPolicy](network.yaml) でも Runner への受信を拒否し、送信先を同じ名前空間の Gitea Pod の TCP 3000 に限定する。対照用 Pod が同じポートで応答することを実行前後に検査する。
 
-WSL2 で 3 つのクラスタを同時に起動した実験では、3 つとも最初の検査で対照用 Pod への接続が成功し、続く 2 回でタイムアウトした。Pod の起動時点では通信制限が反映されていない時間帯がある。最初の検査結果も `IRIS_NETWORK` に記録する。この検査で確認できるのは特定の接続先に対する検査時点の挙動。すべての送信先やノード宛ての通信、他の CNI での挙動は未検証。
+登録前の専用 init コンテナには、トークンや作業領域をマウントしない。eth0 の識別子が `iris-runner` であることを確認し、Gitea への TCP 接続と対照用 Pod への TCP 接続を同時に 2 回検査する。初回から Gitea に接続でき、対照用 Pod がタイムアウトした場合にだけ登録へ進む。1 回でも予想外の接続成功、名前解決エラー、接続拒否などがあれば即座に中止する。
+
+以前の WSL2 の実測では、NetworkPolicy だけで 3 クラスタとも起動直後に許可外の接続が成功した。CNI を加えた後は [通し検証](../e2e/) の修正前と修正後の Runner でそれぞれ初回から Gitea だけに接続できた。ノード宛ての通信や他の CNI での挙動は未検証。
 
 同時起動時には WSL2 の inotify インスタンス上限（128）に達し、kube-proxy で `fsnotify watcher init: too many open files` が出て CoreDNS が Ready にならなかった。共通の [起動スクリプト](../with-kind.sh) は同じ作業ツリー内の検証を flock で直列化し、最大 15 分待つ。この検証では kube-proxy と CoreDNS が起動してから Gitea を作成する。Gitea と対照用 Pod が各 1 台で固定なので、起動後の IP を取得して Runner の `hostAliases` に渡す。DNS への通信許可も不要になる。登録前には同じ Pod から `/api/healthz` が応答することを確認する。Pod の入れ替えやサービスの冗長化を行う本番環境では名前解決を別途設計する。
 
