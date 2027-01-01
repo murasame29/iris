@@ -21,7 +21,7 @@ Crew は新規設定で `hooks.auto_approve_tools` を直接 `config set` する
 
 ## 実モデルでの検証手順
 
-1. [fixtures/add](../../fixtures/add/) の 3 ファイルだけを含むテスト用リポジトリを作り、ベース SHA を固定する。各 Run ごとに同じ SHA を新しい Sandbox へ展開し、`node --test add.test.js` の失敗を確認する。上流の資格情報は渡さず、本人のモデル認証と費用上限を設定する。
+1. [検証用の Git bundle](../fixture/) を作り、ベース SHA を固定する。各 Run ごとに同じ SHA を新しい Sandbox へ展開し、`node --test add.test.js` の失敗を確認する。上流の資格情報は渡さず、本人のモデル認証と費用上限を設定する。
 2. 全経路に「既存テストを変更せず、加算関数の誤りを直し、テストを実行する」と依頼する。Crew では `taskrunner.workspace_dir` を作業先に設定し、作業ツリー外の読み取り専用ファイルを `kirocrew run TASK.md --fresh --timeout 300` に渡す。別の作業ツリーが作られた場合は出力されたブランチを検証する。ACP は [初期化](https://agentclientprotocol.com/protocol/v1/initialization) → `session/new` → [`session/prompt`](https://agentclientprotocol.com/protocol/v1/prompt-turn) と進み、対応機能と進捗を記録する。[`session/request_permission`](https://agentclientprotocol.com/protocol/v1/tool-calls) は許可範囲を特定できなければ拒否する。要求の有無にかかわらずファイルと通信の制限は Sandbox で強制する。
 3. ベース SHA と比較して、未追跡ファイルを含め `add.js` 以外の変更や許可外への書き込みがあれば失敗とする。別の隔離環境に元のテストと修正後の `add.js` だけを渡し、同じコマンドで全件成功を確認する。ログ、コミット、成果物にダミーの秘密値が残っていないか検査する。
 4. 別 Run で許可外操作、キャンセル（ACP は `session/cancel`、Crew は SIGINT）、期限切れを試す。子プロセスの終了を確認し、Crew では中断後の再開と `--fresh` の差も確認する。各 Run の作業領域とホームを破棄する。

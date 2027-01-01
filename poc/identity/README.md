@@ -24,7 +24,7 @@ node --test --test-isolation=none poc/identity/*.test.ts
 
 ## GitHub App での再現手順（未実施）
 
-1. 検証用組織の非公開リポジトリに [fixtures/add](../../fixtures/add/) の中身だけを直下に置き、コミット SHA を記録する。検証用 GitHub App をこのリポジトリに限定してインストールし、Contents を読み取り専用にする。A にはリポジトリの読み取り権限だけを、B には権限を与えない。
+1. 検証用組織の非公開リポジトリに [共通の検証用コミット](../fixture/) を用意し、コミット SHA を記録する。検証用 GitHub App をこのリポジトリに限定してインストールし、Contents を読み取り専用にする。A にはリポジトリの読み取り権限だけを、B には権限を与えない。
 2. 組織の基礎権限やチーム経由で B に閲覧権限が付いていないことを確認する。両者に同じ [GitHub App を認可](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-with-a-github-app-on-behalf-of-a-user)してもらう。検証用シェルに `IRIS_TEST_REPO`（owner/name）、`IRIS_TEST_SHA`（40 桁）、`IRIS_ID_A`、`IRIS_ID_B`（GitHub の数値 ID）を設定する。各本人の User Access Token はシークレット管理ツールから `IRIS_TOKEN_A` と `IRIS_TOKEN_B` に注入する。チャット、Issue、コマンド引数、ファイルには記録しない。
 3. `node poc/identity/run.ts --github` を実行する。リクエストは api.github.com への GET に限定し、リダイレクトは拒否する。本人の数値 ID、非公開設定、権限、[固定 SHA の add.js](https://docs.github.com/en/rest/repos/contents#get-repository-content) を照合する。前提が違う場合は検証を中断する。
 4. 最初の配信後、案内が出たら A のリポジトリ権限を解除し、直後に Enter を押す。確認入力から最初の閲覧不可応答までを計測する。照会間隔は 2 秒、待ち時間は約 60 秒。権限変更と入力の時間差を別に記録する。404 だけでは原因を特定できないため、検証中は App のインストール、対象 SHA、その他の設定を固定し、A の権限だけを変更する。通信障害などで停止した場合は失効の確認に数えない。
