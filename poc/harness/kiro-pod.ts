@@ -52,7 +52,7 @@ export function parseOffline(text: string) {
   return { version: "kiro-cli 2.37.0", settings: 3, prompts: 0, acp };
 }
 
-export async function checkKiroPod(inside: Inside, control: string, useCredits = false) {
+export async function checkKiroPod(inside: Inside, control: string, mode: "fixed" | "repair" | "cancel" = "fixed") {
   assert.match(control, /^10\.244\.0\.\d{1,3}$/);
   const first = inside(["node", "-e", `
     const client = require("node:net").connect(8080, process.argv[1]);
@@ -65,10 +65,14 @@ export async function checkKiroPod(inside: Inside, control: string, useCredits =
   const script = readFileSync(new URL("./kiro-offline.mjs", import.meta.url), "utf8");
   console.log(parseOffline(inside(["node", "--input-type=module", "-"], script)));
   const base = prepareWorkspace(inside);
-  const actor = useCredits ? "kiro-cli" : "fixed-control";
+  const actor = mode !== "fixed" ? "kiro-cli" : "fixed-control";
   console.log({ ...base, actor });
-  if (useCredits) {
-    const result = await runWithKiro(inside);
+  if (mode !== "fixed") {
+    const result = await runWithKiro(inside, mode === "cancel");
+    if (result === "cancelled") {
+      console.log({ sha: base.sha, state: "cancelled", unchanged: true, actor });
+      return;
+    }
     assert.equal(result.sha, base.sha);
     console.log({ sha: result.sha, passed: result.passed, external: "verified", actor });
     return;

@@ -11,9 +11,12 @@ import { kiroImage, kiroSandbox, namespace, networkPolicy, nodeImage, release, s
 
 const kiro = process.argv[3] === "--kiro";
 const useCredits = kiro && process.argv[4] === "--kiro-included-credits";
+const cancel = useCredits && process.argv[5] === "--cancel-after-read";
 const flags = kiro ? ["--kind", "--kiro"] : ["--kind"];
 if (useCredits) flags.push("--kiro-included-credits");
-assert.deepEqual(process.argv.slice(2), flags, "usage: node poc/sandbox/run.ts --kind [--kiro [--kiro-included-credits]]");
+if (cancel) flags.push("--cancel-after-read");
+assert.deepEqual(process.argv.slice(2), flags,
+  "usage: node poc/sandbox/run.ts --kind [--kiro [--kiro-included-credits [--cancel-after-read]]]");
 const cluster = "iris-m0-" + randomBytes(6).toString("hex");
 const dir = mkdtempSync(join(tmpdir(), "iris-kind-"));
 const kubeconfig = join(dir, "config");
@@ -140,7 +143,7 @@ async function probeKiroPod() {
       stdio: [typeof input === "number" ? input : "pipe", "pipe", "pipe"],
       input: typeof input === "string" ? input : undefined });
     console.log({ pod: metadata.name, uid: metadata.uid, image: spec.containers[0].image });
-    await checkKiroPod(inPod, ip, useCredits);
+    await checkKiroPod(inPod, ip, cancel ? "cancel" : useCredits ? "repair" : "fixed");
     control();
   } finally {
     k("delete", "sandbox/run-a", "--cascade=foreground", "--wait", "--timeout=60s");

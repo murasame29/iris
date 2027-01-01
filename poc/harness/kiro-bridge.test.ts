@@ -91,3 +91,26 @@ test("ACP completion and claims of success alone cannot approve a Pod edit", () 
     assert.equal(turn.candidate, undefined);
   }
 });
+
+test("cancelling after read closes the write gate before the ACP reply and requires acknowledgement", () => {
+  for (const reason of ["cancelled", "end_turn"]) {
+    const { access, events } = fake();
+    const sent: object[] = [];
+    let cancel: (() => void) | undefined;
+    const turn = conversation("/empty", "cancel", msg => sent.push(msg), {
+      socket, ...access, begin(stop) { access.begin(); cancel = stop; },
+    });
+    const reply = (id: number, result: object) => turn.receive({ jsonrpc: "2.0", id, result });
+    reply(1, { protocolVersion: 1 });
+    reply(2, { sessionId: "s", modes: { currentModeId: "iris-pod" } });
+    assert.equal(access.accept(read), fixture);
+    assert.ok(cancel);
+    cancel();
+    cancel();
+    assert.deepEqual(sent.slice(3), [{ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "s" } }]);
+    assert.throws(() => access.accept(write));
+    assert.equal(reply(3, { stopReason: reason }), reason === "cancelled" ? "cancelled" : "failed");
+    assert.deepEqual(events, ["read"]);
+    assert.equal(turn.candidate, undefined);
+  }
+});

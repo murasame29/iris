@@ -20,7 +20,7 @@ const podInstruction = "Two tests for addition failed. Do not change the tests. 
   "in this order, exactly once each. Read add.js with read_add, then call write_add with the full corrected " +
   "source preserving formatting and changing only the arithmetic operator, then run test_add. " +
   "Do not retry. Reply with a short result.";
-export type PodAccess = { socket: string; begin(): void; verified(): boolean; close(): void };
+export type PodAccess = { socket: string; begin(cancel: () => void): void; verified(): boolean; close(): void };
 
 export function podAgent(socket: string) {
   if (!/^\/tmp\/iris-kiro-tools-[A-Za-z0-9]{6}\/pod\.sock$/.test(socket)) throw Error("Invalid Iris socket");
@@ -43,7 +43,6 @@ function record(value: unknown): value is Record<string, unknown> {
 
 // Advance only on the outstanding request's response. No prompt replay, even on errors.
 export function conversation(cwd: string, mode: Mode, send: (message: object) => void, pod?: PodAccess) {
-  if (pod && mode === "cancel") throw Error("Tool mode cannot retry or cancel a repair");
   const expectedAgent = pod ? "iris-pod" : agent.name;
   let stage = 1;
   let sessionId = "";
@@ -90,7 +89,7 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
       sessionId = result.sessionId;
       if (mode === "check") return "ready";
       stage = 3;
-      pod?.begin();
+      pod?.begin(cancel);
       prompts++;
       send(request(3, "session/prompt", { sessionId, prompt: [{ type: "text", text: pod ? podInstruction : instruction }] }));
       return;
@@ -101,14 +100,16 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
     return answer === fixed || answer === fixed.slice(0, -1) ? "matched" : "mismatch";
   }
   let done: Status | undefined;
+  function cancel() {
+    if (mode !== "cancel" || stage !== 3 || done || cancelling) return;
+    cancelling = true;
+    answer = "";
+    pod?.close();
+    send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
+  }
   return {
     get prompts() { return prompts; },
-    cancel() {
-      if (mode !== "cancel" || stage !== 3 || done || cancelling) return;
-      cancelling = true;
-      answer = "";
-      send({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
-    },
+    cancel,
     get candidate() {
       if (done === "matched") return answer.endsWith("\n") ? answer : answer + "\n";
     },
@@ -152,7 +153,7 @@ export async function probeKiro(mode: Mode, pod?: PodAccess): Promise<KiroResult
       let cancellation: NodeJS.Timeout | undefined;
       const turn = conversation(cwd, mode, message => {
         child.stdin.write(JSON.stringify(message) + "\n");
-        if (mode === "cancel" && "method" in message && message.method === "session/prompt") {
+        if (!pod && mode === "cancel" && "method" in message && message.method === "session/prompt") {
           cancellation = setTimeout(() => turn.cancel(), 250);
         }
       }, pod);

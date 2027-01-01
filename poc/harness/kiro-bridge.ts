@@ -58,11 +58,12 @@ export function gate(actions: Actions) {
   };
 }
 
-export async function runWithKiro(inside: Inside) {
+export async function runWithKiro(inside: Inside, cancelAfterRead: boolean) {
   const usage = freeUsage();
   // This margin is a preflight check, not a provider-side spending limit.
   if (usage.total - usage.used < 1) throw Error("Insufficient included Kiro credits");
   let report: ReturnType<typeof verifyWorkspace> | undefined;
+  let stop: (() => void) | undefined;
   const access = gate({
     read: () => readSource(inside),
     write: source => writeSource(inside, source),
@@ -83,7 +84,15 @@ export async function runWithKiro(inside: Inside) {
       if (buffer.length > 4096) return deny();
       if (!buffer.includes("\n")) return;
       if (buffer.indexOf("\n") !== buffer.length - 1) return deny();
-      try { socket.end(JSON.stringify({ text: access.accept(buffer) }) + "\n"); }
+      try {
+        const text = access.accept(buffer);
+        socket.end(JSON.stringify({ text }) + "\n");
+        // Revoke all subsequent writes synchronously, before waiting for the CLI's acknowledgement.
+        if (cancelAfterRead && access.history().length === 1) {
+          access.close();
+          stop?.();
+        }
+      }
       catch { deny(); }
     });
   });
@@ -91,9 +100,17 @@ export async function runWithKiro(inside: Inside) {
     server.listen(path);
     await once(server, "listening");
     const start = performance.now();
-    const result = await probeKiro("once", { socket: path, ...access });
+    const result = await probeKiro(cancelAfterRead ? "cancel" : "once", {
+      socket: path, ...access, begin(cancel) { access.begin(); stop = cancel; },
+    });
     console.log({ actor: "kiro-cli", location: "WSL", target: "Sandbox", status: result.status,
       prompts: result.prompts, completed: access.history(), elapsedMs: Math.round(performance.now() - start) });
+    if (cancelAfterRead) {
+      assert.ok(result.status === "cancelled" && result.prompts === 1 && !report, "Missing Kiro cancellation");
+      assert.deepEqual(access.history(), ["read_add"]);
+      assert.ok(readSource(inside) === fixture, "Pod changed after cancellation");
+      return "cancelled";
+    }
     assert.ok(result.status === "verified" && result.prompts === 1 && report, "Kiro did not verify the edit");
     return report;
   } finally {
