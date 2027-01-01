@@ -17,6 +17,7 @@
     "poc:github:denied": "node poc/identity/denied.ts",
     "poc:github:owner": "bash poc/with-kind.sh node poc/identity/owner.ts --ci",
     "poc:github": "bash poc/with-kind.sh node poc/identity/guided.ts",
+    "poc:network:cluster": "node poc/network/cluster.ts",
     "poc:sandbox": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind",
     "poc:gvisor": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind --gvisor",
     "poc:codex-local": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind --codex-local",
