@@ -7,7 +7,6 @@ import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { fixture } from "../identity/github.ts";
 import { readSource, writeSource, verifyWorkspace, type Inside } from "./kiro-fixture.ts";
-import { freeUsage } from "./kiro-usage.ts";
 import { probeKiro } from "./kiro.ts";
 
 const fixed = fixture.replace("a - b", "a + b");
@@ -59,9 +58,6 @@ export function gate(actions: Actions) {
 }
 
 export async function runWithKiro(inside: Inside, cancelAfterRead: boolean) {
-  const usage = freeUsage();
-  // This margin is a preflight check, not a provider-side spending limit.
-  if (usage.total - usage.used < 1) throw Error("Insufficient included Kiro credits");
   let report: ReturnType<typeof verifyWorkspace> | undefined;
   let stop: (() => void) | undefined;
   const access = gate({

@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { freeUsage } from "./kiro-usage.ts";
 import { denyPending } from "./permission.ts";
 
 const source = "export function add(a, b) {\n  return a - b;\n}\n";
@@ -123,6 +124,12 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
 export type KiroResult = { status: Status; prompts: number; candidate?: string };
 
 export async function probeKiro(mode: Mode, pod?: PodAccess): Promise<KiroResult> {
+  if (mode !== "check") {
+    // Check every prompt path, including CLI-only, cancellation and end-to-end.
+    // A usage snapshot cannot reserve the balance or enforce a billing limit.
+    const { used, total } = freeUsage();
+    if (total - used < 1) throw Error("Insufficient included Kiro credits");
+  }
   const root = mkdtempSync("/tmp/iris-kiro-");
   try {
     if (readFileSync(new URL("../../fixtures/add/add.js", import.meta.url), "utf8") !== source) {

@@ -20,7 +20,7 @@ node poc/harness/kiro.ts --check-agent
 node poc/harness/kiro.ts --included-credits-only
 ```
 
-フラグは呼び出し元が条件を確認したことを示す。プローブ自体は残高を取得せず、課金上限を設定・強制できない。送信する [`session/prompt`](https://agentclientprotocol.com/protocol/v1/prompt-turn) は最大 1 回で、自動再試行しない。CLI 内部の処理回数や消費クレジットは一定ではない。失敗・タイムアウトでも送信後には消費され得る。
+フラグは呼び出し元が条件を確認したことを示す。単体、キャンセル、Sandbox、通し検証のいずれでも、実行直前に [Kiro Free のプラン内残量](#kiro-free-のプラン内残量を確認する) を調べる。残り 1 クレジット未満、残量不明、別プランの場合は依頼を送らない。課金上限の設定や枠の予約はできない。送信する [`session/prompt`](https://agentclientprotocol.com/protocol/v1/prompt-turn) は最大 1 回で、自動再試行しない。CLI 内部の処理回数や消費クレジットは一定ではない。失敗・タイムアウトでも送信後には消費され得る。
 
 ## 確認する内容
 

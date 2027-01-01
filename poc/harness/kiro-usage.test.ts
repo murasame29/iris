@@ -3,6 +3,7 @@ import childProcess from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { probeKiro } from "./kiro.ts";
 import { freeUsage, parseFreeUsage } from "./kiro-usage.ts";
 
 const header = "Estimated Usage | resets on 2030-01-01 | KIRO FREE";
@@ -63,4 +64,21 @@ test("invoking the usage script without the explicit option cannot contact the C
     { env: { HOME: "/nonexistent", PATH: "" }, encoding: "utf8" });
   assert.equal(result.status, 2);
   assert.equal(result.stdout, "");
+});
+
+test("every prompt path checks the plan and refuses a low or unknown balance before starting ACP", async t => {
+  const calls: string[] = [];
+  let report = "";
+  t.mock.method(childProcess, "spawnSync", (_cli: string, args: string[]) => {
+    calls.push(args.at(-1)!);
+    return { status: 0, stdout: Buffer.from(args[0] === "--version" ? "kiro-cli 2.37.0" : report),
+      stderr: Buffer.alloc(0) };
+  });
+  for (const mode of ["once", "cancel"] as const) {
+    report = usage.replace("12.50", "49.01");
+    await assert.rejects(probeKiro(mode), /Insufficient included Kiro credits/);
+    report = usage.replace("KIRO FREE", "KIRO PRO");
+    await assert.rejects(probeKiro(mode), denied);
+  }
+  assert.deepEqual(calls, Array.from({ length: 4 }, () => ["--version", "/usage"]).flat());
 });
