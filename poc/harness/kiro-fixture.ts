@@ -49,8 +49,9 @@ const source = fs.readFileSync("add.js", "utf8");
 check(source === original || source === fixed);
 if (action === "read") process.stdout.write(source);
 if (action === "replace") {
-  check(source === original);
-  fs.writeFileSync("add.js", fixed);
+  const candidate = fs.readFileSync(0, "utf8");
+  check(source === original && candidate === fixed);
+  fs.writeFileSync("add.js", candidate);
 }
 if (action === "prepare" || action === "verify") {
   const before = action === "prepare";
@@ -116,22 +117,29 @@ export function readSource(inside: Inside): string {
   return source;
 }
 
-export function replaceOperator(inside: Inside): void {
+export function writeSource(inside: Inside, candidate: string): void {
   const saved = session(inside);
   if (saved.edited) throw new Error("Edit already requested");
   saved.edited = true;
-  invoke(inside, "replace", saved.stamp);
+  if (candidate !== fixed) throw Error("Unexpected fixture edit");
+  invoke(inside, "replace", saved.stamp, "", candidate);
+}
+
+export function replaceOperator(inside: Inside) {
+  writeSource(inside, fixed);
 }
 
 export function verifyWorkspace(inside: Inside) {
   const { bundle, stamp } = session(inside);
   const root = mkdtempSync("/tmp/iris-kiro-verify-");
   try {
-    // All bytes executed on the host come from the trusted bundle and the one known edit.
+    // Verify the exact bytes read back from the Pod before executing any test on the host.
+    const candidate = invoke(inside, "read", stamp);
+    if (candidate !== fixed) throw Error("Unexpected fixture edit");
     writeFileSync(join(root, "add.bundle"), bundle);
     git(root, "clone", "-q", "add.bundle", "tree");
     const tree = join(root, "tree");
-    writeFileSync(join(tree, "add.js"), fixed);
+    writeFileSync(join(tree, "add.js"), candidate);
     const patch = git(tree, ...diff);
     if (!patch || invoke(inside, "verify", stamp, patch) !== stamp
         || !accepted({ sha, runId: "trusted" }, verify(tree, "trusted"))) throw new Error("Verification failed");

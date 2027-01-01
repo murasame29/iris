@@ -16,16 +16,35 @@ const request = (id: number, method: string, params: object) => ({ jsonrpc: "2.0
 const instruction = "Two addition tests failed. Fix only the arithmetic operator in add.js. " +
   "Return the exact file, preserving formatting. No Markdown, comments, explanation or tools.\n" + source;
 
+const podInstruction = "Two tests for addition failed. Do not change the tests. Use only the Iris tools, " +
+  "in this order, exactly once each. Read add.js with read_add, then call write_add with the full corrected " +
+  "source preserving formatting and changing only the arithmetic operator, then run test_add. " +
+  "Do not retry. Reply with a short result.";
+export type PodAccess = { socket: string; begin(): void; verified(): boolean; close(): void };
+
+export function podAgent(socket: string) {
+  if (!/^\/tmp\/iris-kiro-tools-[A-Za-z0-9]{6}\/pod\.sock$/.test(socket)) throw Error("Invalid Iris socket");
+  const tools = ["@iris/read_add", "@iris/write_add", "@iris/test_add"];
+  return {
+    ...agent, name: "iris-pod", tools, allowedTools: tools,
+    prompt: "Use only the three provided Iris tools for the isolated addition exercise.",
+    mcpServers: { iris: { command: process.execPath,
+      args: [join(import.meta.dirname, "kiro-tools.ts"), socket], timeout: 30_000 } },
+  };
+}
+
 type Mode = "check" | "once" | "cancel";
 type Status = "ready" | "cancelled" | "matched" | "mismatch" | "denied" | "agent-unconfirmed" | "protocol-error"
-  | "auth-required" | "timeout" | "output-limit" | "invalid-agent" | "failed";
+  | "verified" | "auth-required" | "timeout" | "output-limit" | "invalid-agent" | "failed";
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
 // Advance only on the outstanding request's response. No prompt replay, even on errors.
-export function conversation(cwd: string, mode: Mode, send: (message: object) => void) {
+export function conversation(cwd: string, mode: Mode, send: (message: object) => void, pod?: PodAccess) {
+  if (pod && mode === "cancel") throw Error("Tool mode cannot retry or cancel a repair");
+  const expectedAgent = pod ? "iris-pod" : agent.name;
   let stage = 1;
   let sessionId = "";
   let answer = "";
@@ -40,17 +59,20 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
         for (const message of denyPending(sessionId, [event], true)) send(message);
         return "denied";
       }
-      if ("id" in event || String(event.method).startsWith("_kiro.dev/mcp/")) return "denied";
+      if ("id" in event || (!pod && String(event.method).startsWith("_kiro.dev/mcp/"))) return "denied";
       if (event.method !== "session/update" && event.method !== "session/notification") return;
       if (!record(event.params) || !record(event.params.update)) return "protocol-error";
       if (sessionId && event.params.sessionId !== sessionId) return "protocol-error";
       const update = event.params.update;
-      if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") return "denied";
-      if (update.sessionUpdate === "current_mode_update" && update.currentModeId !== agent.name) return "agent-unconfirmed";
+      if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+        // Notifications are not authorization. The local broker accepts only three fixed operations.
+        if (!pod || stage !== 3) return "denied";
+      }
+      if (update.sessionUpdate === "current_mode_update" && update.currentModeId !== expectedAgent) return "agent-unconfirmed";
       if (update.sessionUpdate === "agent_message_chunk") {
         if (stage !== 3 || !record(update.content) || update.content.type !== "text"
             || typeof update.content.text !== "string") return "protocol-error";
-        if (!cancelling) answer += update.content.text;
+        if (!cancelling && !pod) answer += update.content.text;
       }
       return;
     }
@@ -63,17 +85,19 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
       return;
     }
     if (stage === 2) {
-      if (!record(result.modes) || result.modes.currentModeId !== agent.name) return "agent-unconfirmed";
+      if (!record(result.modes) || result.modes.currentModeId !== expectedAgent) return "agent-unconfirmed";
       if (typeof result.sessionId !== "string" || !/^[a-zA-Z0-9._:-]{1,128}$/.test(result.sessionId)) return "protocol-error";
       sessionId = result.sessionId;
       if (mode === "check") return "ready";
       stage = 3;
+      pod?.begin();
       prompts++;
-      send(request(3, "session/prompt", { sessionId, prompt: [{ type: "text", text: instruction }] }));
+      send(request(3, "session/prompt", { sessionId, prompt: [{ type: "text", text: pod ? podInstruction : instruction }] }));
       return;
     }
     if (mode === "cancel") return cancelling && result.stopReason === "cancelled" ? "cancelled" : "failed";
     if (result.stopReason !== "end_turn") return "failed";
+    if (pod) return pod.verified() ? "verified" : "failed";
     return answer === fixed || answer === fixed.slice(0, -1) ? "matched" : "mismatch";
   }
   let done: Status | undefined;
@@ -97,18 +121,19 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
 
 export type KiroResult = { status: Status; prompts: number; candidate?: string };
 
-export async function probeKiro(mode: Mode): Promise<KiroResult> {
+export async function probeKiro(mode: Mode, pod?: PodAccess): Promise<KiroResult> {
   const root = mkdtempSync("/tmp/iris-kiro-");
   try {
     if (readFileSync(new URL("../../fixtures/add/add.js", import.meta.url), "utf8") !== source) {
       throw new Error("Fixture changed");
     }
+    const selected = pod ? podAgent(pod.socket) : agent;
     const cwd = join(root, "work");
     const local = join(homedir(), ".local/bin");
     const cli = join(local, "kiro-cli");
-    const file = join(cwd, ".kiro", "agents", agent.name + ".json");
+    const file = join(cwd, ".kiro", "agents", selected.name + ".json");
     mkdirSync(join(cwd, ".kiro", "agents"), { recursive: true });
-    writeFileSync(file, JSON.stringify(agent), { mode: 0o600 });
+    writeFileSync(file, JSON.stringify(selected), { mode: 0o600 });
     const env = {
       HOME: root, TMPDIR: root, XDG_RUNTIME_DIR: root, PATH: local + ":/usr/bin:/bin",
       // Let the CLI use its existing Linux sign-in without reading or copying credentials.
@@ -122,7 +147,7 @@ export async function probeKiro(mode: Mode): Promise<KiroResult> {
       return { prompts: 0, status: check.stderr?.includes("not logged in") ? "auth-required" : "invalid-agent" };
     }
     return await new Promise<KiroResult>(resolve => {
-      const child = spawn(cli, ["acp", "--agent-engine", "v2", "--agent", agent.name, "--trust-tools="],
+      const child = spawn(cli, ["acp", "--agent-engine", "v2", "--agent", selected.name, ...(pod ? [] : ["--trust-tools="])],
         { cwd, env, detached: true, stdio: ["pipe", "pipe", "ignore"] });
       let cancellation: NodeJS.Timeout | undefined;
       const turn = conversation(cwd, mode, message => {
@@ -130,13 +155,14 @@ export async function probeKiro(mode: Mode): Promise<KiroResult> {
         if (mode === "cancel" && "method" in message && message.method === "session/prompt") {
           cancellation = setTimeout(() => turn.cancel(), 250);
         }
-      });
+      }, pod);
       let status: Status | undefined;
       let bytes = 0, buffer = "";
       const timer = setTimeout(() => finish("timeout"), 60_000);
       function finish(value: Status) {
         if (status) return;
         status = value;
+        pod?.close();
         clearTimeout(cancellation);
         if (child.pid) {
           try { process.kill(-child.pid, "SIGKILL"); } catch { /* process already exited */ }

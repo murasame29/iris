@@ -25,7 +25,7 @@ npm run poc:ci
 | [#2 本人権限](poc/identity/) | 疑似 ID による所有者の検査、失効後の配信停止・差分破棄、照会失敗時の拒否 | 検証用 GitHub App と 2 人の実アカウントでの権限剥奪 |
 | [#3 Agent Sandbox](poc/sandbox/) | kind で [起動前の通信制御](poc/network/) と 2 Run の作業領域の分離を確認。正常終了・キャンセル・期限切れの回収、[Controller の権限、イメージと起動コマンドの制限](poc/sandbox/#controller-に付与する権限) を実測 | 本番候補の CNI とランタイムでの分離、許可するテンプレートの運用方法 |
 | [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) で失敗→修正→成功。ローカルで 0 件・スキップ・古い SHA・ワークフロー改変の拒否、修正 SHA からの復元 | [互換性比較](poc/gitea/compatibility.md) で残った成果物の権限・破棄と GitHub 側での実測 |
-| [#5 ハーネス](poc/harness/) | [Kiro CLI の Pod 内起動と未ログイン時の挙動](poc/harness/kiro-pod.md)、Codex ACP v1 初期化、[Kiro Crew の実行計画](poc/harness/crew-plan.md)、[Kiro CLI の実モデルで修正案と中止応答を確認](poc/harness/kiro.md) | 3 経路を同一タスクで実測 |
+| [#5 ハーネス](poc/harness/) | [Kiro CLI の Pod 内起動、WSL からの読み取り・修正・テスト](poc/harness/kiro-pod.md)、Codex ACP v1 初期化、[Kiro Crew の実行計画](poc/harness/crew-plan.md)、[Kiro CLI の実モデルで修正案と中止応答を確認](poc/harness/kiro.md) | 3 経路を同一タスクで実測 |
 | [#6 通し検証](poc/e2e/) | Kiro CLI と固定処理で CI 失敗から修正、再テスト、Sandbox 回収、差分復元まで確認。固定処理でキャンセルと上限停止も確認 | GitHub App の実認証と Sandbox 内での 3 種のハーネス実行 |
 | [#7 設計判断](docs/adr/0001-m0.md) | 構成案と再検討条件を記録 | #2〜#6 の結果に基づく採否と M1 着手の判断 |
 
@@ -34,6 +34,8 @@ npm run poc:ci
 これらのコマンドと `npm run poc:sandbox`、`npm run poc:gitea` は Docker、flock、kind v0.33.0、kubectl、curl、ネットワーク接続を使う。WSL2（Linux x86_64）で指定版の kind がない場合は、公式バイナリを一時取得して SHA-256 を照合する。新規 kind ノード内に検証用の CNI 設定を追加する。同じ作業ツリーの検証は 1 件ずつ実行し、専用 kubeconfig で作った一時クラスタを終了時に削除する。追加の依存関係と強制終了時の手順は [Sandbox](poc/sandbox/#権限と片付け) と [Gitea](poc/gitea/) を参照。GitHub App への接続は [明示的な検証手順](poc/identity/) でのみ有効になる。
 
 [Kiro CLI を使う通し検証](poc/e2e/) は明示的に `--kiro-included-credits` を指定した場合のみモデルを呼ぶ。WSL 側で認証し、検証した修正案だけを Sandbox に渡す。依頼 1 件分のクレジットを消費し得る。課金上限は CLI の外で確認する。
+
+[Kiro 専用 Sandbox](poc/harness/kiro-pod.md) は `npm run poc:kiro-pod` で、未認証 CLI の起動と固定サンプルのテストを行う。`-- --kiro-included-credits` を加えると Kiro Free の残量を調べ、WSL 側の実モデルに Pod 内の読み取り・修正・再テストを依頼する。どちらも Pod の外向き通信を遮断する。
 
 `npm run poc:harness` はインストール済みの CLI を一時 HOME で起動する。認証情報を渡さず、プロトコルの初期化と設定の読み戻しだけを行う。結果の見方は [ハーネスの事前検証](poc/harness/) を参照。
 

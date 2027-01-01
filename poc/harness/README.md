@@ -33,7 +33,7 @@ Crew は新規設定で `hooks.auto_approve_tools` を直接 `config set` する
 
 ## Agent Sandbox 内での起動
 
-[専用の手順と実測](kiro-pod.md) に従い、ローカルに導入済みの Kiro CLI 2.37.0 を一時 Pod で起動できる。
+[専用の手順と実測](kiro-pod.md) に従い、ローカルに導入済みの Kiro CLI 2.37.0 を一時 Pod で起動できる。WSL で認証した Kiro から、3 つの操作だけを許可した MCP サーバーを通して Pod 内のサンプルを修正し、同じ SHA から外部でも再テストした。
 
 ## 実モデルでの検証手順
 

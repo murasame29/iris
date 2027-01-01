@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, createReadStream, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { runWithKiro } from "./kiro-bridge.ts";
 import { prepareWorkspace, readSource, replaceOperator, verifyWorkspace } from "./kiro-fixture.ts";
 import { networkGuard } from "../sandbox/resources.ts";
 
@@ -51,7 +52,7 @@ export function parseOffline(text: string) {
   return { version: "kiro-cli 2.37.0", settings: 3, prompts: 0, acp };
 }
 
-export async function checkKiroPod(inside: Inside, control: string) {
+export async function checkKiroPod(inside: Inside, control: string, useCredits = false) {
   assert.match(control, /^10\.244\.0\.\d{1,3}$/);
   const first = inside(["node", "-e", `
     const client = require("node:net").connect(8080, process.argv[1]);
@@ -64,10 +65,17 @@ export async function checkKiroPod(inside: Inside, control: string) {
   const script = readFileSync(new URL("./kiro-offline.mjs", import.meta.url), "utf8");
   console.log(parseOffline(inside(["node", "--input-type=module", "-"], script)));
   const base = prepareWorkspace(inside);
-  console.log({ ...base, actor: "fixed-control" });
+  const actor = useCredits ? "kiro-cli" : "fixed-control";
+  console.log({ ...base, actor });
+  if (useCredits) {
+    const result = await runWithKiro(inside);
+    assert.equal(result.sha, base.sha);
+    console.log({ sha: result.sha, passed: result.passed, external: "verified", actor });
+    return;
+  }
   assert.ok(readSource(inside).includes("return a - b;"));
   replaceOperator(inside);
   const result = verifyWorkspace(inside);
   assert.equal(result.sha, base.sha);
-  console.log({ sha: result.sha, passed: result.passed, external: "verified", actor: "fixed-control" });
+  console.log({ sha: result.sha, passed: result.passed, external: "verified", actor });
 }

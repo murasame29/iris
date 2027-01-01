@@ -4,7 +4,7 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, 
   symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { prepareWorkspace, readSource, replaceOperator, verifyWorkspace, type Inside } from "./kiro-fixture.ts";
+import { prepareWorkspace, readSource, replaceOperator, verifyWorkspace, writeSource, type Inside } from "./kiro-fixture.ts";
 
 const baseline = "9f0ca5e58f04ec765c0dba574806e34e365fafe5";
 const source = "export function add(a, b) {\n  return a - b;\n}\n";
@@ -53,7 +53,7 @@ test("changes to tests, Git metadata, ignored or untracked files and symlinks fa
     const path = join(tree, name);
     const previous = readFileSync(path);
     writeFileSync(path, name === ".git/HEAD" ? baseline + "\n" : "dummy-private-data");
-    assert.throws(() => verifyWorkspace(inside), /^Error: Fixture operation rejected: verify$/);
+    assert.throws(() => verifyWorkspace(inside), /^Error: Fixture operation rejected: read$/);
     writeFileSync(path, previous);
   }
   const extra = join(tree, "extra");
@@ -77,11 +77,19 @@ test("unexpected data is neither returned nor edited, including via links", t =>
   const path = join(tree, "add.js");
   writeFileSync(path, "dummy-private-data");
   assert.throws(() => readSource(inside), /^Error: Fixture operation rejected: read$/);
-  assert.throws(() => verifyWorkspace(inside), /^Error: Fixture operation rejected: verify$/);
+  assert.throws(() => verifyWorkspace(inside), /^Error: Fixture operation rejected: read$/);
   const outside = join(tree, "../home/elsewhere");
   writeFileSync(outside, source);
   rmSync(path);
   symlinkSync(outside, path);
   assert.throws(() => replaceOperator(inside));
   assert.equal(readFileSync(outside, "utf8"), source);
+});
+
+
+test("only an exact operator correction may cross the write boundary", t => {
+  const { inside, tree } = local(t);
+  assert.throws(() => writeSource(inside, source + "// extra"), /Unexpected fixture edit/);
+  assert.equal(readFileSync(join(tree, "add.js"), "utf8"), source);
+  assert.throws(() => replaceOperator(inside), /already requested/);
 });
