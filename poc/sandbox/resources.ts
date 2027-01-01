@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+
+export const namespace = "iris-m0";
+export const release = "v1.0.15";
+export const releaseSha256 = "6a53e333b2215da7e80ae64e540b19186ce4fe077faa49588964b36742aa48ac";
+export const nodeImage = "kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5";
+const image = "registry.k8s.io/e2e-test-images/busybox:1.36.1-1@sha256:a9155b13325b2abef48e71de77bb8ac015412a566829f621d06bfae5c699b1b9";
+
+export const networkPolicy = {
+  apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy",
+  metadata: { name: "run-isolation", namespace },
+  spec: {
+    podSelector: { matchLabels: { role: "run" } },
+    policyTypes: ["Ingress", "Egress"],
+    ingress: [],
+    egress: [{
+      to: [{ podSelector: { matchLabels: { role: "allowed" } } }],
+      ports: [{ protocol: "TCP", port: 8080 }],
+    }],
+  },
+};
+
+// Start only on a fresh volume. Never serve the synthetic credential over HTTP.
+const script = `
+test ! -e /work/home
+test ! -e /work/tree
+test ! -e /var/run/docker.sock
+test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token
+test "$(id -u)" -eq 10001
+mkdir /work/home /work/tree
+echo dummy > /work/home/.credential
+echo "$1" > /work/tree/index.html
+httpd -f -p 8080 -h /work/tree &
+until test -f /work/finished; do sleep 1; done
+`;
+
+function podSpec(name: string) {
+  return {
+    automountServiceAccountToken: false, enableServiceLinks: false, restartPolicy: "Never",
+    terminationGracePeriodSeconds: 2,
+    securityContext: {
+      runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001,
+      seccompProfile: { type: "RuntimeDefault" },
+    },
+    containers: [{
+      name: "probe", image, command: ["sh", "-ec", script, "probe", name],
+      env: [{ name: "HOME", value: "/work/home" }],
+      readinessProbe: { httpGet: { port: 8080, path: "/" }, periodSeconds: 1 },
+      securityContext: {
+        allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
+        capabilities: { drop: ["ALL"] },
+      },
+      resources: { limits: { cpu: "250m", memory: "64Mi", "ephemeral-storage": "32Mi" } },
+      volumeMounts: [{ name: "work", mountPath: "/work" }],
+    }],
+    volumes: [{ name: "work", emptyDir: { sizeLimit: "8Mi" } }],
+  };
+}
+
+export function target(name: "allowed" | "blocked") {
+  return { apiVersion: "v1", kind: "Pod", metadata: { name, namespace, labels: { role: name } }, spec: podSpec(name) };
+}
+
+export type Run = "run-a" | "run-b";
+
+export function sandbox(name: Run, shutdownTime: Date) {
+  assert(name === "run-a" || name === "run-b");
+  return {
+    apiVersion: "agents.x-k8s.io/v1beta1", kind: "Sandbox",
+    metadata: { name, namespace },
+    spec: {
+      shutdownPolicy: "Delete", shutdownTime: shutdownTime.toISOString(), service: false,
+      podTemplate: { metadata: { labels: { role: "run", run: name } }, spec: podSpec(name) },
+    },
+  };
+}

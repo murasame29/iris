@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { namespace, networkPolicy, nodeImage, release, releaseSha256, sandbox, target, type Run } from "./resources.ts";
+
+assert.deepEqual(process.argv.slice(2), ["--kind"], "usage: node poc/sandbox/run.ts --kind");
+const cluster = "iris-m0-" + randomBytes(6).toString("hex");
+const dir = mkdtempSync(join(tmpdir(), "iris-kind-"));
+const kubeconfig = join(dir, "config");
+const env = { ...process.env, KUBECONFIG: kubeconfig, KIND_EXPERIMENTAL_PROVIDER: "docker",
+  DOCKER_HOST: "unix:///var/run/docker.sock", DOCKER_CONTEXT: "" };
+
+function exec(cmd: string, args: string[], input?: string) {
+  return execFileSync(cmd, args, { env, input, encoding: "utf8", timeout: 300_000, stdio: ["pipe", "pipe", "inherit"] });
+}
+
+function kubectl(args: string[], input?: string) {
+  return exec("kubectl", ["--kubeconfig", kubeconfig, "--context", "kind-" + cluster, ...args], input).trim();
+}
+
+const k = (...args: string[]) => kubectl(["-n", namespace, ...args]);
+const create = (obj: object) => kubectl(["create", "-f", "-"], JSON.stringify(obj));
+const inside = (pod: string, ...cmd: string[]) => k("exec", pod, "--", ...cmd);
+
+function ready(run: Run, started: number) {
+  k("wait", "--for=condition=Ready", "sandbox/" + run, "--timeout=120s");
+  const pods = JSON.parse(k("get", "pods", "-l", "run=" + run, "-o", "json")).items;
+  assert.equal(pods.length, 1);
+  const { metadata, spec, status } = pods[0];
+  assert.equal(spec.automountServiceAccountToken, false);
+  assert.deepEqual(spec.volumes, [{ name: "work", emptyDir: { sizeLimit: "8Mi" } }]);
+  assert.equal(spec.containers.length, 1);
+  assert.equal(spec.initContainers, undefined);
+  assert.equal(spec.containers[0].envFrom, undefined);
+  assert.deepEqual(spec.containers[0].env, [{ name: "HOME", value: "/work/home" }]);
+  console.log({ run, startupMs: Date.now() - started, runtimeClass: spec.runtimeClassName ?? "node default" });
+  return { name: String(metadata.name), uid: String(metadata.uid), ip: String(status.podIP) };
+}
+
+function isolation(pod: string, run: Run, peer: string, allowed: string, blocked: string) {
+  assert.equal(inside(pod, "cat", "/work/tree/index.html"), run);
+  assert.equal(inside(pod, "wget", "-qO-", "-T", "3", "http://" + allowed + ":8080/"), "allowed");
+  for (const ip of [peer, blocked]) {
+    // A failed kubectl exec or an HTTP error must not count as a denied TCP connection.
+    const result = inside(pod, "sh", "-ec", 'if wget -T 3 -O - "$1" 2>&1; then exit 1; fi', "probe", "http://" + ip + ":8080/");
+    assert.match(result, /timed out|connection refused|no route to host/i);
+  }
+  console.log({ run, allowed: "allowed:8080", denied: ["peer:8080", "blocked:8080"] });
+}
+
+function cleanup(run: Run, pod: string, reason: "completed" | "cancelled" | "expired") {
+  if (reason === "completed") {
+    inside(pod, "touch", "/work/finished");
+    k("wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + pod, "--timeout=30s");
+  }
+  const start = Date.now();
+  if (reason !== "expired") k("delete", "sandbox", run, "--wait=false");
+  for (const resource of ["sandbox/" + run, "pod/" + pod]) {
+    k("wait", "--for=delete", resource, "--timeout=60s");
+  }
+  assert.equal(k("get", "pod", "-l", "run=" + run, "-o", "name"), "");
+  console.log({ run, reason, waitForDeletionMs: Date.now() - start });
+}
+
+function probe() {
+  create({ apiVersion: "v1", kind: "Namespace", metadata: { name: namespace,
+    labels: { "pod-security.kubernetes.io/enforce": "restricted" } } });
+  create(networkPolicy);
+  create(target("allowed"));
+  create(target("blocked"));
+  k("wait", "--for=condition=Ready", "pod/allowed", "pod/blocked", "--timeout=120s");
+  const allowed = k("get", "pod", "allowed", "-o", "jsonpath={.status.podIP}");
+  const blocked = k("get", "pod", "blocked", "-o", "jsonpath={.status.podIP}");
+  assert.equal(inside("allowed", "wget", "-qO-", "-T", "3", "http://" + blocked + ":8080/"), "blocked");
+
+  const start = Date.now();
+  const deadline = new Date(start + 300_000);
+  create(sandbox("run-a", deadline));
+  create(sandbox("run-b", deadline));
+  const a = ready("run-a", start);
+  const b = ready("run-b", start);
+  isolation(a.name, "run-a", b.ip, allowed, blocked);
+  isolation(b.name, "run-b", a.ip, allowed, blocked);
+  cleanup("run-a", a.name, "completed");
+  cleanup("run-b", b.name, "cancelled");
+
+  const restart = Date.now();
+  create(sandbox("run-a", new Date(restart + 20_000)));
+  const next = ready("run-a", restart);
+  assert.notEqual(next.uid, a.uid);
+  cleanup("run-a", next.name, "expired");
+  assert.equal(k("get", "sandboxes,pvc,services", "-o", "name"), "");
+}
+
+let started = false;
+try {
+  const version = exec("kind", ["version"]).trim();
+  assert.match(version, /\bv0\.33\.0\b/);
+  const manifest = exec("curl", ["-q", "-fsSL", "--max-time", "60", "--proto", "=https",
+    "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/" + release + "/sandbox.yaml"]);
+  assert.equal(createHash("sha256").update(manifest).digest("hex"), releaseSha256);
+  console.log({ cluster, version, release });
+  exec("kind", ["create", "cluster", "--name", cluster, "--image", nodeImage, "--kubeconfig", kubeconfig, "--wait", "120s"]);
+  started = true;
+  console.log(kubectl(["get", "nodes", "-o", "wide"]));
+  console.log(kubectl(["-n", "kube-system", "get", "ds", "kindnet", "-o", "jsonpath={.spec.template.spec.containers[*].image}"]));
+  kubectl(["apply", "--server-side", "-f", "-"], manifest);
+  kubectl(["wait", "crd/sandboxes.agents.x-k8s.io", "--for=condition=Established", "--timeout=60s"]);
+  kubectl(["-n", "agent-sandbox-system", "rollout", "status", "deployment/agent-sandbox-controller", "--timeout=150s"]);
+  probe();
+} catch (error) {
+  if (started) {
+    try { console.error(k("get", "sandboxes,pods,pvc,services,networkpolicies", "-o", "wide")); }
+    catch { console.error("Could not list remaining resources"); }
+  }
+  throw error;
+} finally {
+  try {
+    if (started) exec("kind", ["delete", "cluster", "--name", cluster, "--kubeconfig", kubeconfig]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

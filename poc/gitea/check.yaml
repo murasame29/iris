@@ -1,0 +1,41 @@
+name: iris-add
+on:
+  push:
+    paths: ['add.js']
+permissions:
+  contents: read
+jobs:
+  add:
+    runs-on: iris
+    steps:
+      - name: Check the exact revision and job permissions
+        env:
+          TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: |
+          test "$(id -u)" = 1000
+          test ! -e /var/run/docker.sock
+          test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token
+          test ! -e /auth/token
+          test ! -e /work/previous-job
+          touch /work/previous-job
+          header="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git init -q
+          git -c http.extraHeader="$header" fetch -q --depth 1 http://gitea:3000/iris/add.git "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          request() {
+            curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -H "Authorization: token $TOKEN" "$@"
+          }
+          api=http://gitea:3000/api/v1/repos/iris
+          own_code=$(request "$api/add")
+          read_code=$(request "$api/other")
+          write_code=$(request "$api/other/contents/denied.txt" -H 'Content-Type: application/json' \
+            -d '{"message":"deny this write","content":"ZHVtbXkK"}')
+          echo "IRIS_ACCESS own=$own_code read=$read_code write=$write_code"
+          test "$own_code" = 200
+          for code in "$read_code" "$write_code"; do
+            case "$code" in 403|404) ;; *) exit 1 ;; esac
+          done
+          echo "IRIS_CHECKOUT $GITHUB_SHA $HOSTNAME isolated read=$read_code write=$write_code"
+      - name: Run fixed tests
+        run: node --test --test-reporter=tap add.test.js
