@@ -22,7 +22,7 @@ function edit(file: string) {
 // never an owner or a repository from an agent-provided task body.
 export function task(owner: Actor, id: string, read: Read, audit: (event: Audit) => void) {
   let copy: ReturnType<typeof edit> | undefined;
-  let discarded = false;
+  const lifetime = new AbortController();
   async function request(actor: Actor, action: Action): Promise<Result> {
     function record(result: Result) {
       audit({ actor, task: id, target: "private-fixture/add.js", action,
@@ -31,17 +31,17 @@ export function task(owner: Actor, id: string, read: Read, audit: (event: Audit)
     }
     if (actor !== owner) return record({ ok: false, reason: "not_owner" });
     if (action === "push") return record({ ok: false, reason: "read_only" });
-    if (discarded || (!copy && action !== "fetch")) return record({ ok: false, reason: "discarded" });
+    if (lifetime.signal.aborted || (!copy && action !== "fetch")) return record({ ok: false, reason: "discarded" });
     let result: ReadResult;
     try { result = await read(actor); }
     catch { result = { ok: false, reason: "unavailable" }; }
     if (!result.ok) {
-      discarded = true;
       copy = undefined;
+      lifetime.abort();
       return record(result);
     }
     // A concurrent failed check permanently invalidates this instance.
-    if (discarded) return record({ ok: false, reason: "discarded" });
+    if (lifetime.signal.aborted) return record({ ok: false, reason: "discarded" });
     copy ??= edit(result.file);
     const value = action === "diff" ? copy.diff :
       action === "logs" || action === "stream" ? copy.logs : "authorized";
@@ -53,9 +53,9 @@ export function task(owner: Actor, id: string, read: Read, audit: (event: Audit)
       const event = await request(actor, "stream");
       if (!event.ok) return event.reason;
       // Another operation may have revoked the task while this event was queued.
-      if (discarded) return "discarded";
+      if (lifetime.signal.aborted) return "discarded";
       yield event.value;
     }
   }
-  return { request, stream };
+  return { request, stream, signal: lifetime.signal };
 }

@@ -26,7 +26,7 @@ npm run poc:ci
 
 | Issue | 確認できた範囲 | 残っている確認 |
 | --- | --- | --- |
-| [#2 本人権限](poc/identity/) | 組織オーナーの GitHub CLI で非公開サンプルを取得。失効時の配信停止と差分破棄は模擬応答で確認。[ブラウザ認可から失効測定までの手順](poc/identity/#ブラウザで認可して一度に測る) をオフラインで試験 | 検証専用の GitHub App と 2 人の本人認可で失効の反映時間を測る |
+| [#2 本人権限](poc/identity/) | 組織オーナーの GitHub CLI で非公開サンプルを取得。失効を模擬し、[SSE 接続の終了と再接続の拒否](poc/identity/#接続中のログ配信を止める)、差分破棄を確認。[ブラウザ認可から失効測定までの手順](poc/identity/#ブラウザで認可して一度に測る) をオフラインで試験 | 検証専用の GitHub App と 2 人の本人認可で失効の反映時間を測る |
 | [#3 Agent Sandbox](poc/sandbox/) | [起動前の通信制御](poc/network/)、2 Run の分離と回収、Controller の権限と Pod 定義の制限。[gVisor の実機試験](poc/sandbox/#gvisor-の検証) ではループバックだけを許可 | サポート対象のランタイムと運用環境の CNI で検証 |
 | [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) の失敗・成功・スキップ、ジョブ権限、成果物の権限剥奪と削除を確認。署名付き URL は削除まで再利用できた | [互換性比較](poc/gitea/compatibility.md) の GitHub 側の実測、期限切れと物理削除 |
 | [#5 ハーネス](poc/harness/) | [Pod 内の Codex ACP](poc/harness/codex-local.md)、[Kiro CLI の実モデルと MCP](poc/harness/kiro-pod.md)、[Kiro Crew の再試行と再開](poc/harness/crew-exec.md) | Crew 標準の実モデル接続、許可外操作と期限切れの比較 |
