@@ -88,7 +88,18 @@ git remote add origin "$url/iris/add.git"
 mkdir -p .gitea/workflows
 cp "$here/check.yaml" .gitea/workflows/test.yml
 cp "$here"/../../fixtures/add/{add.js,add.test.js,package.json} .
-if [[ $mode = --controlled ]]; then cp "$tmp/input" add.js; fi
+if [[ $mode = --controlled ]]; then
+  cp "$tmp/input" add.js
+else
+  # Keep the E2E workflow unchanged. Upload one synthetic result in the successful standalone job.
+  cp "$here/upload.ts" .gitea/upload.ts
+  cat >>.gitea/workflows/test.yml <<'STEP'
+      - name: Store a fixed success report
+        env:
+          JOB_TOKEN: ${{ secrets.GITEA_TOKEN }}
+        run: node .gitea/upload.ts
+STEP
+fi
 
 run_case() {
   local expected=$1 sha runner run job id complete=false
@@ -127,7 +138,7 @@ run_case() {
   api "$repo/actions/jobs/$job/logs" >"$tmp/log"
   if [[ $mode = standalone ]]; then
     printf '%s sha=%s run=%s job=%s runner=%s\n' "$expected" "$sha" "$id" "$job" "$runner"
-    grep -E 'Z (IRIS_CHECKOUT [a-f0-9]{40} |IRIS_ACCESS own=[0-9]+ |# (tests|pass|fail) [0-9]+$)' "$tmp/log"
+    grep -E 'Z (IRIS_ARTIFACT [a-zA-Z0-9-]+$|IRIS_CHECKOUT [a-f0-9]{40} |IRIS_ACCESS own=[0-9]+ |# (tests|pass|fail) [0-9]+$)' "$tmp/log"
   fi
   grep -q "IRIS_CHECKOUT $sha ${runner#pod/} isolated" "$tmp/log"
   grep -q '# tests 2$' "$tmp/log"
@@ -141,6 +152,15 @@ run_case() {
   k wait --for=jsonpath='{.status.phase}'=Succeeded "$runner" --timeout=30s
   check_control
   k delete "$runner" --wait
+  if [[ $mode = standalone && $expected = success ]]; then
+    grep -q 'Z IRIS_ARTIFACT write-denied-403$' "$tmp/log"
+    grep -q 'Z IRIS_ARTIFACT uploaded$' "$tmp/log"
+    local observer
+    observer=$(openssl rand -hex 24)
+    printf '%s\n' "$observer" | k exec -i gitea -- gitea --config /etc/gitea/app.ini \
+      admin user create --username observer --email observer@example.invalid --password-file - --must-change-password=false >/dev/null
+    printf '%s\n%s\n' "$password" "$observer" | node "$here/artifact.ts" "$url" "$sha" "$id"
+  fi
   if [[ $mode = --controlled ]]; then
     jq -cn --arg sha "$sha" --arg runId "$id" --arg jobId "$job" --arg conclusion "$conclusion" \
       --argjson passed "$passed" --argjson tests "$tests" \
