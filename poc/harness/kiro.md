@@ -43,3 +43,13 @@ node poc/harness/kiro.ts --cancel-included-credits
 依頼送信から 250 ms 後に [ACP の session/cancel](https://agentclientprotocol.com/protocol/v1/prompt-turn) を同じセッションへ 1 回だけ送る。応答が `stopReason: cancelled` なら合格。通常終了、応答前のプロセス終了、期限切れは不合格にする。中止後に届いた本文も修正案として返さない。
 
 2027-01-01 の実測では、依頼 1 件に対し CLI がキャンセルを通知し、起動から終了まで 4,702 ms だった。プロバイダー側の処理終了時刻や消費量は未確認。
+
+## Kiro Free のプラン内残量を確認する
+
+```sh
+node poc/harness/kiro-usage.ts --check-free
+```
+
+[利用量の確認](kiro-usage.ts) は通常のテストでは起動しない。WSL で使用中の Linux ログインと空の一時 HOME を使い、CLI 2.37.0 の `/usage` を呼び出す。Kiro Free の推定使用量 `used` とプラン内の総量 `total` だけを返す。追加購入分、ボーナスの明細、識別情報は出力しない。版違い、プランや残量が不明、表示形式の変更、残量不足ではエラーになる。
+
+これは実行時点の推定値。クレジットの予約やプロバイダー側の課金上限の設定は行わない。他の同時利用や集計の遅れにより、前後の差が 1 回の正確な利用量になるとは限らない。
