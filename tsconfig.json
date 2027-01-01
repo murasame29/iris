@@ -9,5 +9,5 @@
     "verbatimModuleSyntax": true,
     "types": ["node"]
   },
-  "include": ["poc/**/*.ts"]
+  "include": ["poc/**/*.ts", "packages/**/*.ts", "apps/**/*.ts"]
 }

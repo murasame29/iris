@@ -6,6 +6,12 @@ Kubernetes 上で動くセルフホスト型の開発エージェント基盤。
 
 **M1 の Run は [Kubernetes Agent Sandbox](poc/sandbox/) で実行する。** 1 Run に 1 つの Sandbox と一時領域を割り当てる。必要な CRD、Controller、実行条件が揃わないときは開始せず、Job への自動切り替えは行わない。[採用理由と他の選択肢](docs/adr/0002-execution.md#実行基盤の比較) を参照。
 
+## 実装済みの範囲
+
+- [単一ユーザー向け API](apps/api/) で Task と Run の作成・参照、停止と SSE による状態の配信を行う。本人確認とリポジトリ権限の照会は呼び出し側から渡す。
+- [PostgreSQL](packages/tasks/) に試行の取得と結果を記録し、[Controller](apps/controller/) が実行中の権限・停止と UID による回収を扱う。同じ試行を複数のワーカーに渡しても開始できるのは 1 件だけ。
+- [既存クラスタでの通し試験](poc/e2e/#api-から-agent-sandbox-まで) は固定の通信試験を実行する。本人認証と失効を模擬し、外部に API を公開しない。実リポジトリやモデルへの接続は含まない。
+
 ## 最初の動作確認
 
 WSL2 の Ubuntu 24.04.4、Node.js 24.11.1、npm 11.6.2、Git 2.43.0 で確認した。オフラインテストには Bash、jq、flock、Python 3.10 以上、ループバック接続も必要。Node.js は Linux 版を使用する。nvm を使う場合はルートで `nvm use` を実行する。
@@ -26,6 +32,8 @@ npm run poc:ci
 
 [GitHub App の設定確認](poc/identity/#組織のオーナー-1-人で確認する) は、オーナー 1 人で `npm run poc:github:check -- OWNER/REPO APP_SLUG` を実行する。続けて `npm run poc:github:owner -- OWNER/REPO APP_SLUG` を実行すると、Device Flow による本人認可後に非公開のサンプルを読み、ローカル CI を通して差分を復元する。2 人での失効検証は別途行う。
 
+`npm run check` は型検査とローカル試験を実行する。実 DB 試験だけは接続先未指定でスキップする。使い捨ての実 DB で試すには [PostgreSQL の試験手順](packages/tasks/#試験) に従って `npm run test:postgres` を実行する。既存の Kubernetes クラスタを使う試験には明示的なコンテキストが必要。
+
 ## 検証の進み具合
 
 | Issue | 確認できた範囲 | 残っている確認 |
@@ -34,7 +42,7 @@ npm run poc:ci
 | [#3 Agent Sandbox](poc/sandbox/) | [起動前の通信制御](poc/network/)、2 Run の分離と回収、Controller の権限と Pod 定義の制限。[gVisor の実機試験](poc/sandbox/#gvisor-の検証) ではループバックだけを許可。[運用候補の Cilium](poc/network/#運用候補の-cilium-での検証) と [Job の回収](poc/network/#job-の終了と回収) を 3 台で実測 | ユーザー名前空間は上限 0 で起動失敗。[運用先の Agent Sandbox 6 件で初回通信と回収を確認](poc/network/#agent-sandbox-と-cilium-の実測)。テンプレート制限が残る。[追加ランタイム](poc/sandbox/#ランタイムの選択) は任意 |
 | [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) の失敗・成功・スキップ、ジョブ権限、成果物の権限剥奪と削除を確認。署名付き URL は削除まで再利用できた。[分離したローカル CI](poc/ci/isolated.md) で偽の成功ログを拒否 | [互換性比較](poc/gitea/compatibility.md) の GitHub 側の実測、Runner からテスト実行の分離、期限切れと物理削除 |
 | [#5 ハーネス](poc/harness/) | [Codex ACP](poc/harness/codex-local.md)、[Kiro CLI と MCP](poc/harness/kiro-pod.md)、[Kiro Crew の標準 KAS とレビュー](poc/harness/crew-live.md) を実測 | 任意の課題に対する権限・終了制御、配布条件の確認 |
-| [#6 通し検証](poc/e2e/) | 3 種のハーネスで修正・再テスト・差分復元に成功。途中停止、上限停止、内部 push 直前の失効も検査 | Webhook の実配信、プロセス再起動後の重複防止 |
+| [#6 通し検証](poc/e2e/) | 3 種のハーネスで修正・再テスト・差分復元に成功。途中停止、上限停止、内部 push 直前の失効に加え、[PostgreSQL の競合・再接続](packages/tasks/#試験) も検査 | Webhook の実配信、管理プロセスの障害後に残った実行環境の照合と回収 |
 | [#7 設計判断](docs/adr/0001-m0.md) | [実行環境の比較と隔離条件](docs/adr/0002-execution.md)、M1 以降の構成を決定 | 実リポジトリの実行前に隔離条件を検証 |
 
 [通し検証](poc/e2e/) は `npm run poc:e2e` で実行できる。途中停止は `npm run poc:e2e -- cancel`、再修正上限は `npm run poc:e2e -- exhaust` で検証する。権限剥奪は `npm run poc:e2e -- revoke` で模擬できる。

@@ -1,0 +1,37 @@
+# Task、Run と起動権の永続化
+
+[ADR 0001 の状態管理](../../docs/adr/0001-m0.md) のうち、外部処理を始める前の試行の確保を PostgreSQL で行う。管理者が専用の空スキーマに [001_tasks.sql](001_tasks.sql) を一度適用し、アプリは同じスキーマを使う `pg.Pool` を [taskStore(pool)](store.ts) に渡す。
+
+`ownerId` は認証済みの本人 ID を使う。呼び出し元で本人のリポジトリ権限も確認する。Task と Run の ID はそれぞれ全所有者で一意とし、管理側で発行する。ID は英数字で始まる英数字・`.`・`_`・`-` の 1〜128 文字、SHA は小文字の 40 桁の 16 進数。
+
+| 操作 | 結果 |
+| --- | --- |
+| `createTask(ownerId, taskId)`、`createRun(ref, baseSha)` | Task に複数の Run を作成可能。Run の初期状態は `queued` |
+| `getTask(ownerId, taskId)`、`getRun(ref)` | 未所有・未登録なら `undefined`。Run は状態と最新の試行番号・SHA を含む |
+| `claim(attempt)` | 初回は試行 0 とベース SHA が一致する場合のみ `running` にする |
+| `retry(attempt)` | 現在の試行を失敗として閉じ、次の番号と未使用の SHA に限り次回の起動を許可する。上限は試行 2 |
+| `cancelAttempt(attempt)` | Controller が自分の試行を停止する。実行中の番号と SHA を同じ行ロック内で照合し、古い試行からの停止を拒否する |
+| `finish(attempt, "succeeded" \| "failed")`、`cancel(ref)` | 完了・失敗・停止は終端。停止は起動前・再試行待ちも可能 |
+
+`ref` は `{ ownerId, taskId, runId }`、`attempt` は `{ ...ref, attempt: 0, sha: baseSha }` の形。変更系は成功時だけ `true` を返す。別所有者、重複、古い試行、終了後の操作は `false`、DB 障害は例外になる。
+
+同じ Run の変更は行ロックで直列化し、試行の登録と Run の更新を同時にコミットする。**外部起動に進めるのは `await store.claim(attempt)` が `true` を返した呼び出しだけ**。応答喪失時には起動せず、再接続しても取得済みの権利は再発行しない。コミットと外部起動の間で停止すると起動されない場合がある。起動直前の認可・停止確認、すでに起動した環境の停止・回収、障害後の照合、CI 通知の検証と監査は呼び出し側の責務。
+
+## 試験
+
+リポジトリ直下で次を実行する。接続先未指定なら入力検査とコミット応答喪失の試験だけが走る。
+
+```sh
+node --test --test-isolation=none packages/tasks/store.test.ts
+```
+
+実 DB 試験には、スキーマを作成できる使い捨ての PostgreSQL を使う。`IRIS_TEST_DATABASE_URL` に `postgresql://USER:PASSWORD@127.0.0.1:PORT/DB` 形式の接続先を設定し、同じコマンドを実行する。ポートと DB 名は必須で、URL オプションは受け付けない。ランダム名のスキーマを作成してマイグレーションを適用し、8 件の同時取得、再接続、別所有者、再試行、停止と完了の競合を検証する。終了時は作成したスキーマだけを削除する。
+
+ローカル Docker なら、次の固定イメージを用意してから `npm run test:postgres` を実行できる。[試験用スクリプト](test-postgres.sh) はループバックの一時ポートとメモリ上のデータ領域を使う。コンテナは試験後に削除する。
+
+```sh
+docker pull postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+npm run test:postgres
+```
+
+`finish(attempt, "succeeded", canSucceed)` は成功を書き込めるかを Run 行のロック取得後とコミット発行直前に照会する。Controller は停止と期限を検査する同期関数を渡す。停止を検知した場合は同じ試行だけを取り消して `false` を返す。2027-01-02（JST）の PostgreSQL 17 では Run 行・試行行それぞれで実際のロック待ちを作り、停止後にどちらにも成功が残らないことを確認した。

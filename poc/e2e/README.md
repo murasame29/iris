@@ -94,3 +94,21 @@ Kiro CLI の実測は Kiro CLI 2.37.0、v2 エンジン、ACP v1 を使用した
 [本人権限の手順](../identity/) に従い、検証先と 2 人分の GitHub App User Access Token を設定する。`node poc/identity/run.ts --github --preflight` が通ったら、A の権限を外す前に `npm run poc:e2e -- success --github` で実行する。上流から読む対象は非公開のテスト用リポジトリの `add.js` だけで、テストとワークフローは Iris 側の固定版を使う。本人トークンは管理側でのみ使用する。失効や確認エラーは拒否として扱う。
 
 強制終了時の片付けは [Gitea の手順](../gitea/) を参照。通常実行で使う一時リポジトリや資格情報は各実行に限定し、Docker のイメージキャッシュは残す。外部から届く Webhook の検証、プロセス再起動をまたぐ重複防止、ログの常時配信はこの検証の対象外。
+
+## API から Agent Sandbox まで
+
+[managed.ts](managed.ts) は Hono のプロセス内リクエスト、使い捨て PostgreSQL 17、[Run Controller](../../apps/controller/) と既存クラスタの Agent Sandbox を接続する。認証と本人のリポジトリ権限は模擬する。外部に HTTP サーバーを公開せず、実リポジトリ、認証情報、モデルは使わない。固定 SHA は照合用で、実行対象は固定の通信試験だけ。
+
+[PostgreSQL の試験](../../packages/tasks/#試験) のローカルイメージと、[既存クラスタの通信試験](../network/#agent-sandbox-と-cilium-の実測) と同じ構成と権限が必要。既存の `iris-runs` に試験用 Sandbox を順次作成し、対照用の一時名前空間と共に終了時に回収する。
+
+```sh
+npm run poc:e2e:managed -- --context CONTEXT
+```
+
+- Task と Run を API で登録し、同じ Run の再登録が 409 になることを確認する。2 ワーカーが同時に取得を試み、1 件だけを起動する。DB への再接続後にも再取得を拒否する。
+- 成功、稼働中の API キャンセル、実行中の模擬失効を順に検査する。キャンセルと失効は DB・認可の監視から停止シグナルまでを通す。削除は UID を条件とし、子 Pod も消えるまで待つ。
+- 権限がある場合は JSON と SSE の終端を確認する。模擬失効後は状態の取得を 403、SSE を本文のない 204 で拒否し、DB 側は停止状態にする。
+
+実行環境を作成した後に管理プロセス自体を強制終了する障害や、実際の GitHub App での失効はこの試験の範囲外。強制終了時は [通信試験の復旧手順](../network/#agent-sandbox-と-cilium-の実測) に従う。各 Sandbox の期限は 120 秒。
+
+2027-01-02（JST）に 3 ノードの既存クラスタとローカルの PostgreSQL 17 で実測。3 Run に対し Sandbox の作成は 3 件、競合と再接続時の起動拒否は計 6 件だった。正常終了と API 停止は JSON と SSE の状態が一致した。模擬失効では実行中の SSE が 8 秒以内に次のデータを送らず終了することを、他の GET や再接続を行う前に確認した。失効後の GET は 403、SSE は 204。3 件とも Sandbox、子 Pod、対照用の一時名前空間を回収した。

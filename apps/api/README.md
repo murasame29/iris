@@ -1,0 +1,37 @@
+# M1 の Task・Run API
+
+[app.ts](./app.ts) の `createApp({ ownerId, store, authenticate, authorize })` は、管理側で指定した 1 人と 1 リポジトリを対象に Hono アプリを返す。HTTP サーバーは起動しない。
+
+## 組み込み時の条件
+
+- `ownerId` は固定の本人 ID。管理側の `authenticate(request)` はリクエストごとにセッション等を検証し、本人 ID または `undefined` を返す。署名のないヘッダーや自己申告の ID は信用しない。本文は API が読む。
+- `authorize(check)` は操作のたびに、固定リポジトリへの本人の現在のアクセス権を確認する。`check` は操作名、所有者 ID、Task ID、対象があれば Run ID を含む。Run 作成時は指定された `baseSha` が対象リポジトリで許可されたコミットかも確認する。明示的な `true` の場合だけストアを呼び出す。
+- `store` には [taskStore(pool)](../../packages/tasks/store.ts) を渡す。Task ID と Run ID は各テーブルで一意のため、リポジトリや利用者の異なる環境で同じストアを共用しない。
+
+| 操作名 | メソッドとパス | JSON 本文 | 成功 |
+| --- | --- | --- | --- |
+| createTask | `POST /tasks` | `{"taskId":"task.1"}` | 201 |
+| getTask | `GET /tasks/:taskId` | なし | 200 |
+| createRun | `POST /tasks/:taskId/runs` | `{"runId":"run_1","baseSha":"0123456789abcdef0123456789abcdef01234567"}` | 201 |
+| getRun | `GET /tasks/:taskId/runs/:runId` | なし | 200 |
+| getRun | `GET /tasks/:taskId/runs/:runId/events` | なし | 200 (SSE) |
+| cancel | `POST /tasks/:taskId/runs/:runId/cancel` | `{}` | 204 |
+
+ID は先頭が英数字の 1～128 文字で、以降は英数字と `._-` を許す。SHA は小文字の 16 進数 40 桁。POST は `application/json`、最大 1,024 バイト。余分なフィールドやクエリは拒否する。
+
+JSON API では未認証は 401、別の本人 ID や再認可拒否は 403、入力不備は 400、参照時に対象がない場合は 404。重複や状態変更不可は 409。確認先やストアの例外は 503 とし、応答に内部エラー、所有者 ID、資格情報を含めない。
+
+## Run 状態の配信
+
+`/events` は初回と変更時に `state`、`attempt`、`sha` のみを JSON で送る。生ログや追加の DB 列は含めない。受信側が読み進める間、5 秒以上の間隔で最新状態を確認する。短時間の中間状態をすべて記録する用途には使えない。
+
+- 読み出し前と送信直前に本人確認と `getRun` の再認可を行う。接続開始時の拒否、対象不明、確認失敗には空の 204 を返す。配信開始後に確認できなくなればそのまま切断する。同じアプリで同じ Run の参照権限が失われたと検知した場合は、待機中の接続も閉じる。
+- 同時に 4 接続まで。超過分は 429。接続開始から最長 60 秒で、クライアントから間隔や上限を変更できない。再接続時は認証と認可をやり直し、過去のイベントは再送しない。
+- 終端状態 `succeeded`、`failed`、`cancelled` では `id: terminal` を添えて終了する。クライアントは受信時に `EventSource.close()` を呼ぶ。自動再接続で `Last-Event-ID: terminal` が来た場合も空の 204 で停止させる。
+- 切断・期限到達時にはポーリングと送信を止め、認証側へ渡す `request.signal` を中断する。実行中の DB クエリや外部への認可問い合わせには、呼び出し側でもタイムアウトを設定する。同時接続数と失効通知の共有範囲は `createApp` のインスタンス単位。
+
+## 検証範囲
+
+リポジトリ直下で `node --test --test-isolation=none apps/api/*.test.ts` を実行する。テストは `app.request` とメモリ上のストアを使い、外部接続を行わない。
+
+認証基盤、GitHub への再認可、実 DB への接続は呼び出し側の責務。Run 作成はキューへの登録、キャンセルはストアでの状態変更まで。[実際の DB と Sandbox をつないだ試験](../../poc/e2e/#api-から-agent-sandbox-まで) ではキャンセルと回収までを確認する。外部公開に必要なセッション管理や CSRF 対策も未接続。

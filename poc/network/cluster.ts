@@ -195,7 +195,7 @@ export async function main(run: (k: Kubectl, stop: AbortSignal) => Promise<unkno
     console.log(JSON.stringify(await run(kubectl(contextName(args)), stop.signal)));
   } catch (error) {
     // Report the failing check location without logging assertion data or private object metadata.
-    const location = error instanceof Error ? error.stack?.match(/\/network\/([\w-]+\.ts:\d+:\d+)/)?.[1] : undefined;
+    const location = error instanceof Error ? error.stack?.match(/\/(?:network|e2e)\/([\w-]+\.ts:\d+:\d+)/)?.[1] : undefined;
     const message = error instanceof Error && error.name === "Error" ? error.message : "Cluster check failed or interrupted";
     console.error(message + (location ? " (" + location + ")" : ""));
     process.exitCode = 1;

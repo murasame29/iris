@@ -5,7 +5,7 @@ import { checkSandboxAccess } from "./sandbox-access.ts";
 import { namespace, peerPolicies, ready, removeSandbox, resource, sandbox, selector, verifyDeny,
   type Child, type Current, type Run } from "./sandbox.ts";
 
-async function verifyInstallation(k: Kubectl) {
+export async function verifyInstallation(k: Kubectl) {
   const get = async (...args: string[]) => JSON.parse(await k(["get", ...args, "-o", "json"]));
   const system = "agent-sandbox-system", admission = "iris-runs-pods";
   const ns = await get("namespace", namespace);
