@@ -174,8 +174,8 @@ export function createSession(pool: Pool, check = checkFixture) {
     }
   }
 
-  async function start(input: Start): Promise<string | undefined> {
-    if (closed || active || runs.length >= 20 || !input || typeof input !== "object"
+  async function begin(input: Start, sample: boolean): Promise<string | undefined> {
+    if (closed || active || runs.length >= 20 || (sample && runs.length > 0) || !input || typeof input !== "object"
         || Object.keys(input).some(k => !["harness", "instruction", "scenario", "taskId"].includes(k))) return;
     const { harness, instruction, scenario, taskId = randomUUID() } = input;
     if (!isHarnessRequest({ harness, instruction }) || !["direct", "retry"].includes(scenario)) return;
@@ -197,7 +197,8 @@ export function createSession(pool: Pool, check = checkFixture) {
       if (previous) await discard(previous.id);
       const title = previous?.title ?? Array.from(instruction.trim().replace(/\s+/gu, " ")).slice(0, 60).join("");
       const run: ReviewRun = {
-        id, taskId, title, harness, scenario, startedAt: Date.now(), state: "running", baseSha, checks: [], approved: false,
+        id, taskId, title, instruction, sample: previous?.sample ?? sample, harness, scenario,
+        startedAt: Date.now(), state: "running", baseSha, checks: [], approved: false,
       };
       runs.unshift(run);
       launched = true;
@@ -210,6 +211,13 @@ export function createSession(pool: Pool, check = checkFixture) {
         release();
       }
     }
+  }
+
+  function start(input: Start) { return begin(input, false); }
+
+  // Only server startup can mark a Task as the translatable sample.
+  function startSample() {
+    return begin({ harness: "codex-acp", instruction: "加算関数の不具合を修正", scenario: "direct" }, true);
   }
 
   async function cancel(id: string) {
@@ -236,5 +244,5 @@ export function createSession(pool: Pool, check = checkFixture) {
     }
   }
 
-  return { list: () => structuredClone(runs), start, cancel, approve, close };
+  return { list: () => structuredClone(runs), start, startSample, cancel, approve, close };
 }

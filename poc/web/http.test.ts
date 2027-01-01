@@ -1,14 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { host, localApp } from "./http.ts";
+import type { ReviewRun } from "./types.ts";
 
 const base = "http://" + host;
 const valid = { scenario: "direct", harness: "kiro-crew", instruction: "加算" };
 
-async function browser() {
+async function browser(runs: ReviewRun[] = []) {
+  let reads = 0;
   const calls: unknown[] = [];
   const app = localApp({
-    list: () => [],
+    list() { reads++; return runs; },
     async start(input) { calls.push(input); return "run-1"; },
     async cancel(id) { calls.push(id); return true; },
     async approve(...args) { calls.push(args); return false; },
@@ -21,7 +23,7 @@ async function browser() {
   const send = (body: unknown, override = {}, path = "") => app.request(base + "/api/runs" + path, {
     method: "POST", headers: { ...headers, ...override }, body: JSON.stringify(body),
   });
-  return { app, headers, send, calls };
+  return { app, headers, send, calls, reads: () => reads };
 }
 
 test("loopback demo requires the current viewer cookie, Host and local POST origin", async () => {
@@ -36,9 +38,32 @@ test("loopback demo requires the current viewer cookie, Host and local POST orig
   assert.deepEqual(calls, []);
 });
 
+test("only this local viewer may read the exact instruction history", async () => {
+  const instruction = "確認してください。\nKeep this private.";
+  const record: ReviewRun = {
+    id: "run-2", taskId: "task-1", title: "Initial task", sample: true, instruction,
+    harness: "codex-acp", scenario: "direct", startedAt: 1, state: "running", baseSha: "a".repeat(40),
+    checks: [], approved: false,
+  };
+  const { app, headers, reads } = await browser([record]);
+  const other = await browser();
+  for (const unauthorized of [{ host }, other.headers, { ...headers, host: "other" },
+    { ...headers, origin: "https://other.invalid" }]) {
+    const response = await app.request(base + "/api/runs", { headers: unauthorized });
+    assert.equal(response.status, 403);
+    assert.equal(await response.text(), "");
+  }
+  assert.equal(reads(), 0);
+  const response = await app.request(base + "/api/runs", { headers });
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await response.json(), [record]);
+  assert.equal(reads(), 1);
+});
+
 test("fixture API accepts only bounded instructions and server-known modes", async () => {
   const { send, calls } = await browser();
-  for (const data of [[], null, 1, { ...valid, command: "x" }, { ...valid, scenario: "live" },
+  for (const data of [[], null, 1, { ...valid, sample: true }, { ...valid, sample: false },
+    { ...valid, taskId: "task-1", sample: true }, { ...valid, command: "x" }, { ...valid, scenario: "live" },
     { ...valid, harness: "other" }, { ...valid, instruction: " " }, { ...valid, taskId: "../a" }]) {
     assert.equal((await send(data)).status, 400);
   }

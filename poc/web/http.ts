@@ -18,6 +18,7 @@ const key = "iris_local";
 const identifier = (s: unknown): s is string => typeof s === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(s);
 
 function input(data: Record<string, unknown>): Start | undefined {
+  if (Object.hasOwn(data, "sample")) return;
   const { taskId, scenario, ...request } = data;
   if (!isHarnessRequest(request) || (scenario !== "direct" && scenario !== "retry")
       || (taskId !== undefined && !identifier(taskId))) return;
@@ -48,6 +49,7 @@ export function localApp(service: Service, index: string) {
     if (getCookie(c, key) !== secret) return c.body(null, 403);
     await next();
   });
+  // Only the local viewer can read the session's original instructions.
   app.get("/api/runs", c => c.json(service.list()));
   app.use("/api/*", bodyLimit({ maxSize: 16384, onError: c => c.body(null, 413) }));
   app.use("/api/*", async (c, next) => {

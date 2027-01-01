@@ -39,6 +39,8 @@ test("the local session serializes real Git repairs and approves only the latest
       assert.equal(duplicate, undefined);
       const first = await finished(session, firstId);
       assert.equal(first.state, "succeeded");
+      assert.equal(first.instruction, input.instruction);
+      assert.equal(first.sample, false);
       assert.match(first.patch!, /\+  return a \+ b;/);
       assert.deepEqual(first.checks.map(c => c.success), [false, true]);
       assert.equal(await session.cancel(firstId), false);
@@ -49,6 +51,8 @@ test("the local session serializes real Git repairs and approves only the latest
       const next = await finished(session, id);
       assert.equal(next.state, "succeeded");
       assert.equal(next.title, input.instruction);
+      assert.equal(next.instruction, "もう一度確認");
+      assert.equal(next.sample, false);
       assert.equal(next.taskId, first.taskId);
       assert.equal(next.baseSha, first.baseSha);
       assert.notEqual(next.headSha, first.headSha);
@@ -69,6 +73,41 @@ test("the local session serializes real Git repairs and approves only the latest
       const row = await taskStore(pool).getRun({ ownerId: "local-owner", taskId: first.taskId, runId: id });
       assert.equal(row?.sha, sha);
       assert.equal(row?.harness, "kiro-crew");
+    } finally { await session.close(); }
+  });
+});
+
+test("only the startup Task is a sample and each follow-up preserves the exact user instruction", integration, async () => {
+  await withTestDatabase(async pool => {
+    const session = createSession(pool, check);
+    const instruction = "加算関数の不具合を修正";
+    try {
+      const external = { ...input, sample: true };
+      assert.equal(await session.start(external), undefined);
+      const id = await session.startSample();
+      assert.ok(id);
+      const original = await finished(session, id);
+      assert.equal(original.title, instruction);
+      assert.equal(original.instruction, instruction);
+      assert.equal(original.sample, true);
+      assert.equal(await session.startSample(), undefined);
+      const followUp = "  再確認してください。\nPlease keep the comments.  ";
+      const next = await session.start({ ...input, taskId: original.taskId, instruction: followUp });
+      assert.ok(next);
+      const reply = await finished(session, next);
+      assert.equal(reply.sample, true);
+      assert.equal(reply.title, original.title);
+      assert.equal(reply.instruction, followUp);
+      const ref = { ownerId: "local-owner", taskId: original.taskId, runId: next };
+      const store = taskStore(pool);
+      assert.equal((await store.getRequest(ref))?.instruction, followUp);
+      assert.equal(await store.getRequest({ ...ref, ownerId: "other" }), undefined);
+      assert.ok(!Object.hasOwn((await store.getRun(ref))!, "instruction"));
+      const ordinary = await session.start({ ...input, instruction });
+      assert.ok(ordinary);
+      assert.equal((await finished(session, ordinary)).sample, false);
+      reply.instruction = "mutated";
+      assert.deepEqual(session.list().map(r => r.instruction), [instruction, followUp, instruction]);
     } finally { await session.close(); }
   });
 });

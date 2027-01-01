@@ -17,7 +17,7 @@ export async function withDemo(use: (origin: string) => Promise<void>) {
     try {
       server.listen(port, "127.0.0.1");
       await once(server, "listening");
-      const id = await session.start({ harness: "codex-acp", instruction: "加算関数の不具合を修正", scenario: "direct" });
+      const id = await session.startSample();
       if (!id) throw Error("初回の検証を開始できませんでした。");
       await use("http://" + host);
     } finally {

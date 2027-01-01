@@ -11,6 +11,8 @@ export type ReviewRun = {
   id: string;
   taskId: string;
   title: string;
+  instruction: string;
+  sample: boolean;
   harness: HarnessId;
   scenario: Start["scenario"];
   startedAt: number;
