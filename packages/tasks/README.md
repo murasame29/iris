@@ -2,7 +2,7 @@
 
 [ADR 0001 の状態管理](../../docs/adr/0001-m0.md) のうち、外部処理を始める前の試行の確保を PostgreSQL で行う。アプリは専用スキーマを使う `pg.Pool` を [taskStore(pool)](store.ts) に渡す。
 
-新規 DB には [001_tasks.sql](001_tasks.sql)、[002_run_requests.sql](002_run_requests.sql) の順に一度ずつ適用する。001 適用済みの DB はアプリ更新前に 002 だけを適用する。既存の Run はハーネス・指示ともに未指定のまま残る。
+新規 DB には [001_tasks.sql](001_tasks.sql)、[002_run_requests.sql](002_run_requests.sql)、[003_draft_approvals.sql](003_draft_approvals.sql) の順に一度ずつ適用する。既存の DB はアプリ更新前に未適用のものだけを順に適用する。既存の Run はハーネス・指示ともに未指定のまま残る。
 
 `ownerId` は認証済みの本人 ID を使う。呼び出し元で本人のリポジトリ権限も確認する。Task と Run の ID はそれぞれ全所有者で一意とし、管理側で発行する。ID は英数字で始まる英数字・`.`・`_`・`-` の 1〜128 文字、SHA は小文字の 40 桁の 16 進数。
 
@@ -12,7 +12,7 @@
 | `getTask(ownerId, taskId)`、`getRun(ref)` | 未所有・未登録なら `undefined`。Run は状態と最新の試行番号・SHA、選択済みなら `harness` を含む |
 | `getRequest(ref)` | 所有者・Task・Run が一致した場合だけ `{ harness, instruction }` を返す。未指定の場合も `undefined` |
 | `claim(attempt)` | 初回は試行 0 とベース SHA が一致する場合のみ `running` にする |
-| `retry(attempt)` | 現在の試行を失敗として閉じ、次の番号と未使用の SHA に限り次回の起動を許可する。上限は試行 2 |
+| `retry(attempt, canRetry?)` | 現在の試行を失敗として閉じ、次の番号と未使用の SHA に限り次回の起動を許可する。ロック待ち中に停止した場合は、渡された関数で再確認し同じ試行を取り消す。上限は試行 2 |
 | `cancelAttempt(attempt)` | Controller が自分の試行を停止する。実行中の番号と SHA を同じ行ロック内で照合し、古い試行からの停止を拒否する |
 | `finish(attempt, "succeeded" \| "failed")`、`cancel(ref)` | 完了・失敗・停止は終端。停止は起動前・再試行待ちも可能 |
 

@@ -4,7 +4,8 @@ import type { Pool } from "pg";
 import { createApp } from "../../apps/api/app.ts";
 import { repair } from "../../apps/controller/repair.ts";
 import { createHarnesses, harnessIds, isHarnessRequest, type Driver } from "../../packages/harness/index.ts";
-import { draftApprovals, type Current } from "../../packages/internal-git/draft.ts";
+import type { Current } from "../../packages/internal-git/draft.ts";
+import { persistentApprovals } from "../../packages/internal-git/persistent.ts";
 import { createWorkspace } from "../../packages/internal-git/workspace.ts";
 import { taskStore } from "../../packages/tasks/store.ts";
 import { checkFixture, CleanupError } from "../ci/isolated.ts";
@@ -41,7 +42,7 @@ export function createSession(pool: Pool, check = checkFixture) {
   const latest = (taskId: string) => runs.find(run => run.taskId === taskId);
   const eligible = (taskId: string, id: string) => !closed && active?.taskId !== taskId
     && latest(taskId)?.id === id && reviews.has(id);
-  const approvals = draftApprovals({
+  const approvals = persistentApprovals(pool, {
     async current(draft) {
       const run = await store.getRun(draft);
       const review = reviews.get(draft.runId);
@@ -55,8 +56,8 @@ export function createSession(pool: Pool, check = checkFixture) {
     },
   });
 
-  function discard(id: string) {
-    approvals.cancel(id, ownerId);
+  async function discard(id: string) {
+    await approvals.cancel(id, ownerId);
     reviews.get(id)?.workspace.close();
     reviews.delete(id);
   }
@@ -68,12 +69,13 @@ export function createSession(pool: Pool, check = checkFixture) {
       const last = run?.checks.at(-1);
       if (!run || !ci || !last?.success || !eligible(run.taskId, id) || run.state !== "succeeded"
           || run.approved || headSha !== run.headSha || ciRunId !== ci.runId) return false;
-      if (!approvals.register(id, {
+      if (!await approvals.register(id, {
         ...target, ownerId, taskId: run.taskId, runId: id, baseSha: run.baseSha, sha: headSha,
         attempt: last.attempt, ciRunId, ciJobId: ci.jobId, workflowSha, tests: ci.tests,
       })) return false;
       if (!await approvals.consume(id, ownerId) || !eligible(run.taskId, id)) return false;
-      discard(id);
+      reviews.get(id)!.workspace.close();
+      reviews.delete(id);
       run.approved = true;
       return true;
     } catch { return false; }
@@ -181,7 +183,7 @@ export function createSession(pool: Pool, check = checkFixture) {
       if (!previous && await post("/tasks", { taskId }) !== 201) return;
       if (closed || await post("/tasks/" + taskId + "/runs", { runId: id, baseSha, harness, instruction }) !== 201) return;
       if (closed) { await post("/tasks/" + taskId + "/runs/" + id + "/cancel", {}); return; }
-      if (previous) discard(previous.id);
+      if (previous) await discard(previous.id);
       const title = previous?.title ?? Array.from(instruction.trim().replace(/\s+/gu, " ")).slice(0, 60).join("");
       const run: ReviewRun = {
         id, taskId, title, harness, scenario, startedAt: Date.now(), state: "running", baseSha, checks: [], approved: false,
@@ -219,7 +221,7 @@ export function createSession(pool: Pool, check = checkFixture) {
     work?.stop.abort();
     await work?.done;
     for (const id of reviews.keys()) {
-      try { discard(id); } catch { /* Continue closing independent workspaces. */ }
+      try { await discard(id); } catch { /* Continue closing independent workspaces. */ }
     }
   }
 

@@ -15,7 +15,7 @@ export type Current = {
   };
 };
 
-type Checks = {
+export type Checks = {
   current(draft: Draft): Promise<Current | undefined>;
   canWrite(draft: Draft): Promise<boolean>;
 };
@@ -23,7 +23,7 @@ type Checks = {
 const id = (s: string) => typeof s === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(s);
 const commit = (s: string) => typeof s === "string" && /^[a-f0-9]{40}$/.test(s) && !/^0+$/.test(s);
 
-function snapshot(input: Draft): Draft | undefined {
+export function snapshot(input: Draft): Draft | undefined {
   const { ownerId, taskId, runId, attempt, sha, repoId, repo, branch, baseSha,
     ciRunId, ciJobId, workflowSha, tests } = input;
   if (![ownerId, taskId, runId, ciRunId, ciJobId].every(id) || ![1, 2].includes(attempt)
@@ -36,7 +36,7 @@ function snapshot(input: Draft): Draft | undefined {
     ciRunId, ciJobId, workflowSha, tests });
 }
 
-function matches(d: Draft, { run, target, headSha, ci }: Current) {
+export function matches(d: Draft, { run, target, headSha, ci }: Current) {
   return run.state === "succeeded" && run.ownerId === d.ownerId && run.taskId === d.taskId
     && run.runId === d.runId && run.attempt === d.attempt && run.sha === d.sha && run.baseSha === d.baseSha
     && target.repoId === d.repoId && target.repo === d.repo && target.branch === d.branch
@@ -85,3 +85,5 @@ export function draftApprovals({ current, canWrite }: Checks) {
 
   return { register, cancel, consume };
 }
+
+export { id as validId };
