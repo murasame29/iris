@@ -19,6 +19,10 @@ Kiro CLI の `auth-required` は未認証の事前検証で予想されるため
 
 Crew は新規設定で `hooks.auto_approve_tools` を直接 `config set` すると Unknown key になった。設定ファイルで空配列を読み戻せても、組み込みの承認規則や非対話実行時の拒否動作は別途確認が必要。
 
+## Codex のローカル推論
+
+[専用 Sandbox での実測](codex-local.md) では、ACP v1 の修正案を照合して適用し、Pod 内と別の clone の両方で加算テストが 2 件とも通った。
+
 ## Kiro Crew の計画を確認する
 
 [計画の検証手順](crew-plan.md) では、インストールした Kiro Crew 0.17.0 のプランナーで加算の修正とテストを順番に実行する設定を読み、依存関係と承認フラグを検査する。モデルは呼び出さない。

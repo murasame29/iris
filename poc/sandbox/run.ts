@@ -1,8 +1,9 @@
 import { controllerManifest, installController } from "./install.ts";
+import { checkCodex } from "../harness/codex-local.ts";
 import { checkKiroPod } from "../harness/kiro-pod.ts";
 import { startupProbe } from "../network/startup.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,13 +11,15 @@ import { join } from "node:path";
 import { kiroImage, kiroSandbox, namespace, networkPolicy, nodeImage, release, sandbox, target, type Run } from "./resources.ts";
 
 const kiro = process.argv[3] === "--kiro";
+const codex = process.argv[3] === "--codex-local";
 const useCredits = kiro && process.argv[4] === "--kiro-included-credits";
 const cancel = useCredits && process.argv[5] === "--cancel-after-read";
 const flags = kiro ? ["--kind", "--kiro"] : ["--kind"];
+if (codex) flags.push("--codex-local");
 if (useCredits) flags.push("--kiro-included-credits");
 if (cancel) flags.push("--cancel-after-read");
 assert.deepEqual(process.argv.slice(2), flags,
-  "usage: node poc/sandbox/run.ts --kind [--kiro [--kiro-included-credits [--cancel-after-read]]]");
+  "usage: node poc/sandbox/run.ts --kind [--codex-local | --kiro [--kiro-included-credits [--cancel-after-read]]]");
 const cluster = "iris-m0-" + randomBytes(6).toString("hex");
 const dir = mkdtempSync(join(tmpdir(), "iris-kind-"));
 const kubeconfig = join(dir, "config");
@@ -118,7 +121,7 @@ function probe() {
   assert.equal(k("get", "sandboxes,pvc,services", "-o", "name"), "");
 }
 
-async function probeKiroPod() {
+async function probeHarnessPod() {
   create(target("blocked"));
   k("wait", "--for=condition=Ready", "pod/blocked", "--timeout=120s");
   const ip = k("get", "pod", "blocked", "-o", "jsonpath={.status.podIP}");
@@ -143,13 +146,20 @@ async function probeKiroPod() {
       stdio: [typeof input === "number" ? input : "pipe", "pipe", "pipe"],
       input: typeof input === "string" ? input : undefined });
     console.log({ pod: metadata.name, uid: metadata.uid, image: spec.containers[0].image });
-    await checkKiroPod(inPod, ip, cancel ? "cancel" : useCredits ? "repair" : "fixed");
+    if (codex) {
+      await checkCodex(inPod, ip, args => spawn("kubectl", [
+        "--kubeconfig", kubeconfig, "--context", "kind-" + cluster, "-n", namespace,
+        "exec", "-i", metadata.name, "--", ...args,
+      ], { env, stdio: "pipe" }));
+    } else {
+      await checkKiroPod(inPod, ip, cancel ? "cancel" : useCredits ? "repair" : "fixed");
+    }
     control();
   } finally {
     k("delete", "sandbox/run-a", "--cascade=foreground", "--wait", "--timeout=60s");
     assert.equal(k("get", "pods", "-l", "run=run-a", "-o", "name"), "");
     assert.equal(k("get", "sandboxes,pvc,services", "-o", "name"), "");
-    console.log("Kiro Sandbox reclaimed");
+    console.log("Harness Sandbox reclaimed");
   }
 }
 
@@ -165,8 +175,8 @@ try {
   kubectl(["-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=60s"]);
   console.log(kubectl(["get", "nodes", "-o", "wide"]));
   console.log(kubectl(["-n", "kube-system", "get", "ds", "kindnet", "-o", "jsonpath={.spec.template.spec.containers[*].image}"]));
-  installController(kubectl, manifest, kiro ? "kiro" : "test");
-  if (kiro) await probeKiroPod();
+  installController(kubectl, manifest, kiro || codex ? "kiro" : "test");
+  if (kiro || codex) await probeHarnessPod();
   else probe();
 } catch (error) {
   if (started) {
