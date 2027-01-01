@@ -4,7 +4,7 @@
 
 ```sh
 node poc/ci/local.ts
-node --test poc/ci/*.test.ts
+node --test --test-isolation=none poc/ci/*.test.ts
 ```
 
 `local.ts` は [加算のサンプル](../../fixtures/add) と固定のテスト定義を一時的な bare リポジトリに保存する。実行ごとに別ディレクトリへ clone し、指定 SHA でテストする。Git の通信はローカルファイルに限定している。正常終了時と例外時に作業領域、bare リポジトリ、TAP 出力を削除する。標準出力の JSON に SHA、実行 ID、終了コード、テスト件数と TAP の集計行が残る。
@@ -25,11 +25,4 @@ node --test poc/ci/*.test.ts
 
 [専用クラスタでの検証](../gitea/) では、ローカルの Git に保存したものと同じ [ワークフロー](../gitea/check.yaml) とテストを実行する。`local.ts` は Gitea を起動せず固定のテストを直接実行し、ホスト側の [verify.ts](verify.ts) で結果を集計する。ローカルでは任意のコードや他人のリポジトリを実行しない。
 
-| 項目 | 今回の範囲と残課題 |
-| --- | --- |
-| checkout | ジョブに限定したトークンで指定 SHA を取得する。GitHub の `actions/checkout` 自体の互換性は未検証 |
-| テスト | 同じ Node.js の組み込みテストを使う。フィルターによる除外と 0 件を合格にしない。GitHub Actions 側の実行は未検証 |
-| 成果物 | 今回はテストの集計行とログのみ。[成果物](https://docs.gitea.com/usage/actions/artifacts/)のアップロード方式、閲覧範囲と削除を今後比較する |
-| 権限 | [Gitea のジョブトークン](https://docs.gitea.com/usage/actions/token-permissions/)を読み取りに制限する。GitHub 側の同等設定と実効権限は別途比較する |
-
-M0 ではタスクのコピーとログを検証終了までしか保持しない。GitHub 固有の機能が不可欠と判明した場合に [Actions Runner Controller](https://docs.github.com/en/actions/concepts/runners/actions-runner-controller) を再検討する。
+[GitHub Actions との互換性比較](../gitea/compatibility.md) にチェックアウト、テスト、成果物、権限の差と、Actions Runner Controller を再検討する条件を記録した。M0 ではタスクのコピーとログを検証終了までしか保持しない。
