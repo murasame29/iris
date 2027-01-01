@@ -46,7 +46,7 @@ export async function probeIdentity(read: Read, audit: (event: object) => void,
   return { detectionMs, diffDeniedMs, logsDeniedMs: elapsed(), streamClosed: true };
 }
 
-async function confirmRemoval() {
+export async function confirmRemoval() {
   const input = createInterface({ input: process.stdin, output: process.stdout });
   try {
     await input.question("検証用リポジトリから A の閲覧権限を外し、直後に Enter を押してください。");

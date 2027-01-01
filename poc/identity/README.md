@@ -22,7 +22,32 @@ node --test --test-isolation=none poc/identity/*.test.ts
 
 HTTP モックで権限変更から 2 秒後にリポジトリが 404 になるよう仮想時計を進めると、配信終了・差分拒否・ログ拒否はすべて 2,000 ms だった。実際の GitHub への反映時間は未測定。配信はイベント単位の非同期イテレーターで、常時接続した SSE の切断は未検証。
 
-## GitHub App の事前確認と実測（実アカウントでは未実施）
+## ブラウザで認可して一度に測る
+
+GitHub の権限変更を伴う手順。**実アカウントでは未検証**。本人が操作できる検証専用の組織、2 つの検証アカウント、[通し検証のローカル環境](../e2e/) を用意する。普段の開発用リポジトリや本番用 App では試さない。
+
+1. 組織の基礎権限が None であることを確認し、空の **Private** リポジトリを 1 つ作る。組織の既存メンバーの権限を変える必要がある場合は、専用の組織を使う。管理者が[検証用 bundle](../fixture/) の main を次のように配置する。下の OWNER と REPO は作成した検証先に置き換える。bundle を作成済みの場合は最初の 2 行を省略する。seed も展開済みなら最後の push だけを行う。
+
+   ```sh
+   mkdir -p ../iris-m0-fixture
+   npm run poc:fixture -- ../iris-m0-fixture/add.bundle
+   git clone ../iris-m0-fixture/add.bundle ../iris-m0-fixture/seed
+   git -C ../iris-m0-fixture/seed push https://github.com/OWNER/REPO.git main:refs/heads/main
+   ```
+
+2. 検証用の [GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) を登録する。Webhook は無効、Device Flow は有効、Repository permissions は Contents と Metadata の読み取りのみ。インストール時に対象をこの 1 リポジトリに限定する。使用するのは **Client ID**。App ID、クライアントシークレット、秘密鍵は不要。
+3. A は管理者以外の Read ロールだけ、B はリポジトリへのアクセスなしとする。本人の WSL 対話端末で次を実行する。CLIENT_ID は登録した App の値に置き換える。
+
+   ```sh
+   npm run poc:github -- OWNER/REPO CLIENT_ID
+   ```
+
+4. 端末の案内に従い A、次に B で [GitHub のデバイス認証](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token) を行う。アカウントごとにブラウザのプロファイルを分け、表示中のアカウント、App、権限を確認する。コードやトークンを共有しない。
+5. 事前確認、固定処理によるローカル CI と差分の復元が通ると、権限剥奪の案内が出る。その時点で管理者が A の Read 権限だけを外し、直後に端末で Enter を押す。結果の `streamClosed` と下記の 3 種の時間を確認する。測定後は A・B から検証用 App の認可を取り消し、インストールと専用リポジトリ、ローカルのコピーを片付ける。
+
+[認可処理](device.ts) が取得する有効期間 8 時間のトークンは管理プロセスのメモリだけで使い、更新トークンは保存・使用しない。認証後の GitHub API は GET だけ。検証中に GitHub Actions や有料モデルを起動する処理はない。認可・CI・権限確認のどれかが失敗したら、手順はそこで停止する。
+
+## 発行済みのトークンで個別に確認する
 
 1. 検証用組織に空の非公開リポジトリを作り、[共通 bundle のコミット](../fixture/) を履歴ごと配置する。専用の GitHub App をこのリポジトリだけにインストールし、Contents を Read-only にする。Metadata は読み取りのみ。A に Read ロールだけを付与し、B には基礎権限やチーム経由の閲覧権限も与えない。
 2. 2 人に同じ検証用 App を認可してもらい、各本人の [User Access Token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) をシークレット管理ツール経由で検証用シェルの `IRIS_TOKEN_A` と `IRIS_TOKEN_B` に注入する。チャット、Issue、コマンド引数、ファイルには記録しない。PAT、インストールトークン、`gh` のログインは使わない。
