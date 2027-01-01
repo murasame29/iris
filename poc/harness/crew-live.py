@@ -1,6 +1,6 @@
 """Single Kiro Crew 0.17.0 TaskRunner job, using its installed KAS and existing sign-in."""
 import asyncio
-from contextlib import chdir, redirect_stderr, redirect_stdout
+from contextlib import chdir, ExitStack, redirect_stderr, redirect_stdout
 import hashlib
 from importlib.metadata import version
 import json
@@ -60,7 +60,7 @@ def verify(root, source, reply):
     state["passed"] = 2
 
 
-async def run(root, login, live):
+async def run(root, login, mode):
     from kiro_crew.auth import bridge
     from kiro_crew.config.paths import data_home, kiro_agents_dir
     from kiro_crew.config.loader import KiroCrewConfig, build_provider_factory
@@ -71,6 +71,8 @@ async def run(root, login, live):
     from kiro_crew.session import SessionManager
     from kiro_crew.taskrunner import TaskRunner
     from kiro_crew import task_executor
+    live = mode == "--included-credits"
+    cancelling = mode == "--cancel-before-prompt"
     state["stage"] = "isolation"
     home = root / "crew"
     work = root / "work"
@@ -115,6 +117,16 @@ async def run(root, login, live):
     original = AcpRuntime.send_request
     parse = task_executor.read_review_verdict
     clients = []
+    blocked = asyncio.get_running_loop().create_future()
+    interrupted = asyncio.Event()
+
+    def deny_prompt(write):
+        # Also guard alternate request paths below send_request, before stdin.
+        async def guarded(owner, data, request_id, method, **kwargs):
+            if method == "session/prompt":
+                raise PermissionError("prompt disabled")
+            return await write(owner, data, request_id, method, **kwargs)
+        return guarded
 
     def verdict(text):
         decision = parse(text)
@@ -132,6 +144,19 @@ async def run(root, login, live):
             n = state["turns"]
             assert n < 2 and roles == ["task1", "review"][:n+1]
             assert ("Iris synthetic addition fixture" in text if n == 0 else "You are a review agent" in text)
+            if cancelling:
+                process = runtime._process
+                assert process is not None and process.returncode is None and not blocked.done()
+                state["stage"] = "blocked"
+                state["startupMs"] = round((time.monotonic() - start) * 1000)
+                blocked.set_result((runtime, process))
+                # No release path. Only cancellation can end this wait.
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    interrupted.set()
+                    raise
+                raise PermissionError("prompt disabled")
             if n:
                 # For a text-only step Crew's generic review omits the response.
                 # Supply the actual candidate, never an assumed answer or verdict.
@@ -161,7 +186,7 @@ async def run(root, login, live):
     class Restricted(SessionManager):
         async def open_task_session(self, parent_session_key, session_key, **kwargs):
             role = session_key.rsplit(":", 1)[-1]
-            if len(roles) >= 2 or role != ("task1", "review")[len(roles)] or state["stage"] == "ready":
+            if (cancelling and roles) or len(roles) >= 2 or role != ("task1", "review")[len(roles)] or state["stage"] == "ready":
                 raise PermissionError("no extra sessions")
             assert Path(kwargs["cwd"]) == work
             roles.append(role)
@@ -174,13 +199,38 @@ async def run(root, login, live):
     sessions = Restricted(cfg, provider_factory=build_provider_factory(cfg))
     runner = TaskRunner(sessions=sessions, auto_test=False, fresh=True, workspace_dir=str(work),
                         global_timeout=75, max_parallel_steps=1, token_budget=40_000)
-    with (patch.object(AcpRuntime, "send_request", send), patch.object(AcpClient, "_send_request", direct),
+    with (ExitStack() as guards, patch.object(AcpRuntime, "send_request", send), patch.object(AcpClient, "_send_request", direct),
           patch.object(task_executor, "read_review_verdict", verdict)):
         try:
-            result = await runner.run(spec, source="yaml", task_id="iris")
+            if cancelling:
+                for cls in (AcpRuntime, AcpClient):
+                    guards.enter_context(patch.object(cls, "_write_request_bounded", deny_prompt(cls._write_request_bounded)))
+                task_id = await runner.start_background(spec, source="yaml", task_id="iris")
+                driver = runner._tasks[task_id]
+                try:
+                    await asyncio.wait({blocked, driver}, timeout=50, return_when=asyncio.FIRST_COMPLETED)
+                    assert blocked.done() and not driver.done()
+                    runtime, process = blocked.result()
+                    assert process.returncode is None and runner.current_run.status == "running"
+                    state["stage"] = "cancelling"
+                finally:
+                    runner.cancel(task_id, exact=True)
+                    await asyncio.wait_for(asyncio.shield(driver), 20)
+                result = runner.current_run
+                assert interrupted.is_set() and not runner.running and result.task_id == task_id
+                assert result.status == "cancelled" and roles == ["task1"] and not state["turns"]
+                assert len(result.tasks) == 1 and result.tasks[0].status.value == "cancelled"
+                state["stage"] = "shutdown"
+            else:
+                result = await runner.run(spec, source="yaml", task_id="iris")
         finally:
             await sessions.close_all()
     state["runMs"] = round((time.monotonic() - start) * 1000)
+    if cancelling:
+        assert process.returncode is not None and runtime.process_tree_confirmed_dead
+        assert not state["turns"] and agent.read_text() == policy
+        state.update(stage="cancelled", cancelled=True, processExited=True, treeExited=True)
+        return
     if not live:
         assert state["stage"] == "ready" and not state["turns"]
         return
@@ -210,12 +260,12 @@ def main():
                           KIROCREW_TELEMETRY="0", GIT_CONFIG_NOSYSTEM="1")
         from kiro_crew.auth import bridge
         with patch.object(bridge, "data_home", return_value=login):
-            asyncio.run(run(root, login, sys.argv[1] == "--included-credits"))
+            asyncio.run(run(root, login, sys.argv[1]))
 
 
 if __name__ == "__main__":
     if (not __debug__ or not sys.flags.isolated or not sys.dont_write_bytecode
-            or len(sys.argv) != 3 or sys.argv[1] not in ("--preflight", "--included-credits")):
+            or len(sys.argv) != 3 or sys.argv[1] not in ("--preflight", "--included-credits", "--cancel-before-prompt")):
         raise SystemExit("Use the installed Crew python -IB and select an explicit mode")
     signal.signal(signal.SIGALRM, lambda *_: sys.exit("timeout"))
     signal.alarm(150)

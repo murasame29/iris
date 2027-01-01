@@ -22,6 +22,6 @@ env -i "$crew_bin/python" -I -B poc/harness/crew-control.py
 
 ## 検証範囲
 
-モデルの応答・ツールの権限要求・ランタイムは合成セッションで再現する。実 KAS や OS プロセスの停止は未検証。Git 連携と Node テストは無効で、表の `passed` は合成レビューを含む手順の判定を表す。実テストと再試行は[別の検証](crew-exec.md)で扱う。
+モデルの応答・ツールの権限要求・ランタイムは合成セッションで再現する。[実 KAS の送信直前のキャンセルと親子プロセス終了](crew-live.md) は別に検証した。Git 連携と Node テストは無効で、表の `passed` は合成レビューを含む手順の判定を表す。実テストと再試行は[別の検証](crew-exec.md)で扱う。
 
 環境変数を消去し、作業先と HOME は使い捨てとする。Crew の読み込み前に [crew-exec.py](crew-exec.py) の seccomp 設定で子プロセスを含め `socket` と `connect` を遮断する。子プロセスの起動は Crew の固定パス解決ヘルパーに限る。認証情報やモデル利用枠は不要。
