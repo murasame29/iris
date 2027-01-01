@@ -5,9 +5,8 @@ import { closeSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixture, type Read } from "../identity/github.ts";
-import { networkGuard } from "../sandbox/resources.ts";
+import { editSandbox, networkGuard } from "../sandbox/resources.ts";
 import { controller, expectedPatch, parseJob } from "./run.ts";
-import { editSandbox } from "./edit.ts";
 
 const read: Read = async () => ({ ok: true, file: fixture });
 const job = (attempt: number, success = false) => ({

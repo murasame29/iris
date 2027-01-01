@@ -36,7 +36,7 @@ export const binding = {
   },
 };
 
-type Kubectl = (args: string[], input?: string, captureError?: boolean) => string;
+export type Kubectl = (args: string[], input?: string, captureError?: boolean) => string;
 
 export function installAdmission(kubectl: Kubectl) {
   for (const resource of [policy, binding]) kubectl(["create", "-f", "-"], JSON.stringify(resource));

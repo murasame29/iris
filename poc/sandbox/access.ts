@@ -3,6 +3,7 @@ import { namespace } from "./resources.ts";
 
 export const system = "agent-sandbox-system";
 export const controller = "agent-sandbox-controller";
+export const controllerUser = "system:serviceaccount:" + system + ":" + controller;
 const rbac = "rbac.authorization.k8s.io";
 const lease = "coordination.k8s.io";
 const sandboxGroup = "agents.x-k8s.io";
@@ -54,7 +55,7 @@ export function checkAccess(kubectl: (args: string[], input?: string) => string)
   ] as const;
   for (const [expected, ns, group, resource, verb] of checks) {
     const review = { apiVersion: "authorization.k8s.io/v1", kind: "SubjectAccessReview", spec: {
-      user: "system:serviceaccount:" + system + ":" + controller,
+      user: controllerUser,
       groups: ["system:authenticated", "system:serviceaccounts", "system:serviceaccounts:" + system],
       resourceAttributes: { namespace: ns, group, resource, verb },
     } };

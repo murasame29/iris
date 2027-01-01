@@ -4,28 +4,10 @@ import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
 import { controllerManifest, installController } from "../sandbox/install.ts";
-import { namespace, networkGuard, networkPolicy, sandbox } from "../sandbox/resources.ts";
+import { editSandbox, namespace, networkGuard, networkPolicy } from "../sandbox/resources.ts";
 import { fixture } from "../identity/github.ts";
 
 const guard = networkGuard("iris-editor");
-
-// Only the fixed input, test failure count and edit request enter the Pod.
-// The orchestrator retains the temporary kubeconfig and internal Git credentials.
-export function editSandbox(deadline: Date) {
-  const spec = sandbox("run-a", deadline);
-  const pod = spec.spec.podTemplate.spec;
-  const container = pod.containers[0];
-  // Reuse the restricted template without its test HTTP server.
-  return {
-    ...spec,
-    spec: { ...spec.spec, podTemplate: { ...spec.spec.podTemplate, spec: {
-      ...pod, containers: [{
-        ...container, command: ["sh", "-ec", `${guard}\nmkdir /work/home\nexec sleep 300`],
-        readinessProbe: { exec: { command: ["sh", "-ec", `${guard}\ntest -d /work/home`] }, periodSeconds: 1 },
-      }],
-    } } },
-  };
-}
 
 export async function edit(cluster: string, mode: string) {
   assert.match(cluster, /^iris-gitea-[a-f0-9]{12}$/);
@@ -39,7 +21,7 @@ export async function edit(cluster: string, mode: string) {
   assert.match(kubectl(["config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}"]),
     /^https:\/\/127\.0\.0\.1:\d+$/);
   if (mode !== "fail-2") {
-    installController(kubectl, controllerManifest());
+    installController(kubectl, controllerManifest(), "editor");
     kubectl(["create", "-f", "-"], JSON.stringify({ ...networkPolicy, spec: { ...networkPolicy.spec, egress: [] } }));
   }
 

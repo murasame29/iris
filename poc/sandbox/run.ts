@@ -122,7 +122,7 @@ try {
   kubectl(["-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=60s"]);
   console.log(kubectl(["get", "nodes", "-o", "wide"]));
   console.log(kubectl(["-n", "kube-system", "get", "ds", "kindnet", "-o", "jsonpath={.spec.template.spec.containers[*].image}"]));
-  installController(kubectl, manifest);
+  installController(kubectl, manifest, "test");
   probe();
 } catch (error) {
   if (started) {

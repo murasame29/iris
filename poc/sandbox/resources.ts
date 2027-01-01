@@ -86,3 +86,22 @@ export function sandbox(name: Run, shutdownTime: Date) {
     },
   };
 }
+
+// Only the fixed input, test failure count and edit request enter the Pod.
+// The orchestrator retains the temporary kubeconfig and internal Git credentials.
+export function editSandbox(deadline: Date) {
+  const guard = networkGuard("iris-editor");
+  const spec = sandbox("run-a", deadline);
+  const pod = spec.spec.podTemplate.spec;
+  const container = pod.containers[0];
+  // Reuse the restricted template without its test HTTP server.
+  return {
+    ...spec,
+    spec: { ...spec.spec, podTemplate: { ...spec.spec.podTemplate, spec: {
+      ...pod, containers: [{
+        ...container, command: ["sh", "-ec", `${guard}\nmkdir /work/home\nexec sleep 300`],
+        readinessProbe: { exec: { command: ["sh", "-ec", `${guard}\ntest -d /work/home`] }, periodSeconds: 1 },
+      }],
+    } } },
+  };
+}

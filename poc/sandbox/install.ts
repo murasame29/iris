@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { installAdmission } from "./admission.ts";
+import { installAdmission, type Kubectl } from "./admission.ts";
+import { checkWorkloads, installWorkloads, type Profile } from "./workloads.ts";
 import { checkAccess, controller, roles, system } from "./access.ts";
 import { namespace, release, releaseSha256 } from "./resources.ts";
 
@@ -33,7 +34,7 @@ export function scopedManifest(manifest: string) {
   };
 }
 
-export function installController(kubectl: (args: string[], input?: string, captureError?: boolean) => string, manifest: string) {
+export function installController(kubectl: Kubectl, manifest: string, profile: Profile) {
   const { base, deployment } = scopedManifest(manifest);
   kubectl(["apply", "--server-side", "-f", "-"], base);
   kubectl(["wait", "crd/sandboxes.agents.x-k8s.io", "--for=condition=Established", "--timeout=60s"]);
@@ -41,8 +42,10 @@ export function installController(kubectl: (args: string[], input?: string, capt
     name: namespace, labels: { "pod-security.kubernetes.io/enforce": "restricted" },
   } }));
   installAdmission(kubectl);
+  installWorkloads(kubectl, profile);
   kubectl(["create", "-f", "-"], JSON.stringify({ apiVersion: "v1", kind: "List", items: roles() }));
   checkAccess(kubectl);
+  checkWorkloads(kubectl, profile);
   kubectl(["apply", "--server-side", "-f", "-"], deployment);
   kubectl(["-n", system, "rollout", "status", "deployment/" + controller, "--timeout=150s"]);
 }
