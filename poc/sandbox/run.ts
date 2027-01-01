@@ -12,14 +12,16 @@ import { kiroImage, kiroSandbox, namespace, networkPolicy, nodeImage, release, s
 
 const kiro = process.argv[3] === "--kiro";
 const codex = process.argv[3] === "--codex-local";
+const gvisor = process.argv[3] === "--gvisor";
 const useCredits = kiro && process.argv[4] === "--kiro-included-credits";
 const cancel = useCredits && process.argv[5] === "--cancel-after-read";
 const flags = kiro ? ["--kind", "--kiro"] : ["--kind"];
+if (gvisor) flags.push("--gvisor");
 if (codex) flags.push("--codex-local");
 if (useCredits) flags.push("--kiro-included-credits");
 if (cancel) flags.push("--cancel-after-read");
 assert.deepEqual(process.argv.slice(2), flags,
-  "usage: node poc/sandbox/run.ts --kind [--codex-local | --kiro [--kiro-included-credits [--cancel-after-read]]]");
+  "usage: node poc/sandbox/run.ts --kind [--gvisor | --codex-local | --kiro [--kiro-included-credits [--cancel-after-read]]]");
 const cluster = "iris-m0-" + randomBytes(6).toString("hex");
 const dir = mkdtempSync(join(tmpdir(), "iris-kind-"));
 const kubeconfig = join(dir, "config");
@@ -49,19 +51,31 @@ function ready(run: Run, started: number) {
   assert.equal(spec.initContainers, undefined);
   assert.equal(spec.containers[0].envFrom, undefined);
   assert.deepEqual(spec.containers[0].env, [{ name: "HOME", value: "/work/home" }]);
+  if (gvisor) {
+    assert.equal(spec.runtimeClassName, "iris-gvisor");
+    const { items } = JSON.parse(exec("docker", ["exec", cluster + "-control-plane",
+      "crictl", "pods", "--namespace", namespace, "-o", "json"]));
+    const current = items.filter((pod: { metadata: { uid: string }; state: string }) =>
+      pod.metadata.uid === metadata.uid && pod.state === "SANDBOX_READY");
+    assert.equal(current.length, 1);
+    assert.equal(current[0].runtimeHandler, "iris-gvisor");
+    assert.equal(inside(metadata.name, "uname", "-r"), "4.19.0-gvisor");
+    assert.equal(inside(metadata.name, "awk", "NR > 2 {print $1}", "/proc/net/dev"), "lo:");
+  }
   console.log({ run, startupMs: Date.now() - started, runtimeClass: spec.runtimeClassName ?? "node default" });
   return { name: String(metadata.name), uid: String(metadata.uid), ip: String(status.podIP) };
 }
 
 function isolation(pod: string, run: Run, peer: string, allowed: string, blocked: string) {
   assert.equal(inside(pod, "cat", "/work/tree/index.html"), run);
-  assert.equal(inside(pod, "wget", "-qO-", "-T", "3", "http://" + allowed + ":8080/"), "allowed");
-  for (const ip of [peer, blocked]) {
+  if (!gvisor) assert.equal(inside(pod, "wget", "-qO-", "-T", "3", "http://" + allowed + ":8080/"), "allowed");
+  for (const ip of gvisor ? [peer, blocked, allowed] : [peer, blocked]) {
     // A failed kubectl exec or an HTTP error must not count as a denied TCP connection.
     const result = inside(pod, "sh", "-ec", 'if wget -T 3 -O - "$1" 2>&1; then exit 1; fi', "probe", "http://" + ip + ":8080/");
-    assert.match(result, /timed out|connection refused|no route to host/i);
+    assert.match(result, gvisor ? /network (?:is )?unreachable|no route to host/i : /timed out|connection refused|no route to host/i);
   }
-  console.log({ run, allowed: "allowed:8080", denied: ["peer:8080", "blocked:8080"] });
+  console.log({ run, allowed: gvisor ? "loopback only" : "allowed:8080",
+    denied: gvisor ? ["peer:8080", "blocked:8080", "allowed:8080"] : ["peer:8080", "blocked:8080"] });
 }
 
 function cleanup(run: Run, pod: string, reason: "completed" | "cancelled" | "expired") {
@@ -100,12 +114,12 @@ function probe() {
     k("delete", "pod", name, "--wait=true");
   }
   console.log({ startup: "first connection blocked", pods: probes.length, networkPolicy: false });
-  create(networkPolicy);
+  create(gvisor ? { ...networkPolicy, spec: { ...networkPolicy.spec, egress: [] } } : networkPolicy);
 
   const start = Date.now();
   const deadline = new Date(start + 300_000);
-  create(sandbox("run-a", deadline));
-  create(sandbox("run-b", deadline));
+  create(sandbox("run-a", deadline, gvisor));
+  create(sandbox("run-b", deadline, gvisor));
   const a = ready("run-a", start);
   const b = ready("run-b", start);
   isolation(a.name, "run-a", b.ip, allowed, blocked);
@@ -114,7 +128,7 @@ function probe() {
   cleanup("run-b", b.name, "cancelled");
 
   const restart = Date.now();
-  create(sandbox("run-a", new Date(restart + 20_000)));
+  create(sandbox("run-a", new Date(restart + 20_000), gvisor));
   const next = ready("run-a", restart);
   assert.notEqual(next.uid, a.uid);
   cleanup("run-a", next.name, "expired");
@@ -171,17 +185,25 @@ try {
   console.log({ cluster, version, release });
   started = true; // Reclaim a partially provisioned node on startup failure too.
   exec("kind", ["create", "cluster", "--name", cluster, "--image", nodeImage, "--kubeconfig", kubeconfig, "--wait", "120s"]);
+  if (gvisor) {
+    console.log(exec("bash", [join(import.meta.dirname, "install-gvisor.sh"), cluster]).trim());
+    create({ apiVersion: "node.k8s.io/v1", kind: "RuntimeClass", metadata: { name: "iris-gvisor" }, handler: "iris-gvisor" });
+  }
   kubectl(["-n", "kube-system", "rollout", "status", "daemonset/kube-proxy", "--timeout=60s"]);
   kubectl(["-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=60s"]);
   console.log(kubectl(["get", "nodes", "-o", "wide"]));
   console.log(kubectl(["-n", "kube-system", "get", "ds", "kindnet", "-o", "jsonpath={.spec.template.spec.containers[*].image}"]));
-  installController(kubectl, manifest, kiro || codex ? "kiro" : "test");
+  installController(kubectl, manifest, kiro || codex ? "kiro" : gvisor ? "gvisor" : "test");
   if (kiro || codex) await probeHarnessPod();
   else probe();
 } catch (error) {
   if (started) {
     try { console.error(k("get", "sandboxes,pods,pvc,services,networkpolicies", "-o", "wide")); }
     catch { console.error("Could not list remaining resources"); }
+    if (gvisor) {
+      try { console.error(k("get", "events", "--field-selector=type=Warning", "-o", "custom-columns=REASON:.reason,MESSAGE:.message").slice(-3000)); }
+      catch { console.error("Could not list gVisor warnings"); }
+    }
   }
   throw error;
 } finally {

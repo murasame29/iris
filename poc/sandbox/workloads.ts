@@ -3,16 +3,16 @@ import { controllerUser } from "./access.ts";
 import { binding, policy, type Kubectl } from "./admission.ts";
 import { editSandbox, kiroSandbox, namespace, sandbox } from "./resources.ts";
 
-export type Profile = "test" | "editor" | "kiro";
+export type Profile = "test" | "editor" | "kiro" | "gvisor";
 const name = "iris-controller-workloads";
 
 function templates(profile: Profile) {
-  assert.ok(profile === "editor" || profile === "test" || profile === "kiro");
+  assert.ok(profile === "editor" || profile === "test" || profile === "kiro" || profile === "gvisor");
   // Only the Pod template is used here. The Sandbox deadline is never submitted.
   const deadline = new Date(0);
   const runs = profile === "kiro" ? [kiroSandbox(deadline)]
     : profile === "editor" ? [editSandbox(deadline)]
-    : [sandbox("run-a", deadline), sandbox("run-b", deadline)];
+    : [sandbox("run-a", deadline, profile === "gvisor"), sandbox("run-b", deadline, profile === "gvisor")];
   return runs.map(run => run.spec.podTemplate);
 }
 
@@ -47,6 +47,9 @@ export function workloadPolicy(profile: Profile) {
             + " && has(variables.c.env) && size(variables.c.env) == 1"
             + " && variables.c.env[0].name == 'HOME' && variables.c.env[0].value == '/work/home'",
           message: "Iris requires the fixed workload environment" },
+        { expression: profile === "gvisor"
+            ? "has(object.spec.runtimeClassName) && object.spec.runtimeClassName == 'iris-gvisor'"
+            : "!has(object.spec.runtimeClassName)", message: "Iris requires the selected runtime" },
       ],
     },
   };
@@ -93,5 +96,7 @@ export function checkWorkloads(kubectl: Kubectl, profile: Profile) {
   changed({ startupProbe: { exec } }, 3);
   changed({ livenessProbe: { exec } }, 3);
   changed({ env: [...original.env, { name: "EXTRA", value: "other" }] }, 4);
-  console.log("Controller workload checks passed", { profile, allowed: allowed.length, denied: 10 });
+  // Omitting runtimeClassName would silently select the node's default runtime.
+  if (profile === "gvisor") check({ metadata, spec: { ...spec, runtimeClassName: undefined } }, 5);
+  console.log("Controller workload checks passed", { profile, allowed: allowed.length, denied: profile === "gvisor" ? 11 : 10 });
 }

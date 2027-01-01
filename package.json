@@ -12,6 +12,7 @@
     "poc:fixture": "node poc/fixture/export.ts",
     "poc:identity": "node poc/identity/run.ts",
     "poc:sandbox": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind",
+    "poc:gvisor": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind --gvisor",
     "poc:codex-local": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind --codex-local",
     "poc:kiro-pod": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind --kiro",
     "poc:ci": "node poc/ci/local.ts",

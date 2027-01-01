@@ -7,12 +7,61 @@ import { networkGuard, networkPolicy, sandbox, target, type Run } from "./resour
 const deadline = new Date("2030-01-01T00:05:00Z");
 
 test("the live probe needs an explicit disposable kind run and accepts no external cluster", () => {
-  for (const args of [[], ["--context", "production"], ["--kind", "--kubeconfig", "/tmp/other"]]) {
+  for (const args of [[], ["--context", "production"], ["--kind", "--kubeconfig", "/tmp/other"],
+    ["--kind", "--gvisor", "--kiro"], ["--gvisor"]]) {
     const result = spawnSync(process.execPath, [fileURLToPath(new URL("./run.ts", import.meta.url)), ...args], {
       env: { PATH: "" }, encoding: "utf8",
     });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /usage: node poc\/sandbox\/run.ts --kind/);
+  }
+});
+
+test("the gVisor installer refuses other nodes before invoking any external command", () => {
+  const script = fileURLToPath(new URL("./install-gvisor.sh", import.meta.url));
+  for (const name of ["production", "iris-gitea-111111111111", "iris-m0-111111111111-control-plane"]) {
+    const result = spawnSync("/bin/bash", [script, name], { env: { PATH: "", KUBECONFIG: script } });
+    assert.equal(result.status, 2);
+  }
+});
+
+test("an unverified archive never reaches the kind node", () => {
+  const script = fileURLToPath(new URL("./install-gvisor.sh", import.meta.url));
+  const stubs = `
+    uname() { echo 'Linux x86_64'; }
+    kubectl() { echo 'https://127.0.0.1:6443'; }
+    docker() {
+      case "$1" in
+        port) echo '127.0.0.1:6443' ;;
+        inspect) echo 'iris-m0-111111111111' ;;
+        *) echo "unexpected docker $1" >&2; exit 3 ;;
+      esac
+    }
+    curl() { echo 'empty download' >&2; }
+    source "$KUBECONFIG" iris-m0-111111111111
+  `;
+  const result = spawnSync("/bin/bash", ["-c", stubs], {
+    env: { PATH: "/usr/bin:/bin", KUBECONFIG: script }, encoding: "utf8",
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr.trim(), "empty download");
+});
+
+test("gVisor workloads require the guest kernel and only loopback before doing any work", () => {
+  for (const run of ["run-a", "run-b"] as const) {
+    const { spec } = sandbox(run, deadline, true).spec.podTemplate;
+    assert.equal(spec.runtimeClassName, "iris-gvisor");
+    assert.equal(spec.automountServiceAccountToken, false);
+    assert.equal(spec.securityContext.runAsUser, 10001);
+    const guard = networkGuard("iris-gvisor");
+    assert.ok(spec.containers[0].command[2].startsWith(guard));
+    assert.ok(spec.containers[0].readinessProbe.exec?.command[2].startsWith(guard));
+    const check = (kernel: string, devices: string) => spawnSync("/bin/sh", ["-ec",
+      'uname() { echo "$KERNEL"; }; awk() { echo "$DEVICES"; }; ' + guard],
+      { env: { PATH: "/usr/bin:/bin", KERNEL: kernel, DEVICES: devices } }).status;
+    assert.equal(check("4.19.0-gvisor", "lo:"), 0);
+    assert.equal(check("ordinary node", "lo:"), 1);
+    assert.equal(check("4.19.0-gvisor", "eth0:\nlo:"), 1);
   }
 });
 

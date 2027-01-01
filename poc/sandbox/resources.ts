@@ -21,7 +21,9 @@ export const networkPolicy = {
 };
 
 // The CNI sets the alias only after it has installed the Pod's network rules.
-export function networkGuard(profile: "iris-test" | "iris-editor" | "iris-kiro") {
+export function networkGuard(profile: "iris-test" | "iris-editor" | "iris-kiro" | "iris-gvisor") {
+  // runsc --network=none exposes only its virtual loopback, not the CNI's eth0.
+  if (profile === "iris-gvisor") return `test "$(uname -r)" = 4.19.0-gvisor && test "$(awk 'NR > 2 {print $1}' /proc/net/dev)" = lo: || { echo "Missing iris-gvisor isolation" >&2; exit 1; }`;
   return `test "$(cat /sys/class/net/eth0/ifalias)" = ${profile} || { echo "Missing ${profile} network guard" >&2; exit 1; }`;
 }
 
@@ -39,13 +41,14 @@ httpd -f -p 8080 -h /work/tree &
 until test -f /work/finished; do sleep 1; done
 `;
 
-function podSpec(name: Run | "allowed" | "blocked") {
+function podSpec(name: Run | "allowed" | "blocked", gvisor = false) {
   const isRun = name !== "allowed" && name !== "blocked";
-  const guard = networkGuard("iris-test");
+  const guard = networkGuard(gvisor ? "iris-gvisor" : "iris-test");
   const check = `${guard}
 body="$(wget -qO- -T 1 http://127.0.0.1:8080/)"
 test "$body" = "$1"`;
   return {
+    ...(gvisor ? { runtimeClassName: "iris-gvisor" } : {}),
     automountServiceAccountToken: false, enableServiceLinks: false, restartPolicy: "Never",
     terminationGracePeriodSeconds: 2,
     securityContext: {
@@ -62,7 +65,7 @@ test "$body" = "$1"`;
         allowPrivilegeEscalation: false, readOnlyRootFilesystem: true,
         capabilities: { drop: ["ALL"] },
       },
-      resources: { limits: { cpu: "250m", memory: "64Mi", "ephemeral-storage": "32Mi" } },
+      resources: { limits: { cpu: gvisor ? "1" : "250m", memory: gvisor ? "256Mi" : "64Mi", "ephemeral-storage": "32Mi" } },
       volumeMounts: [{ name: "work", mountPath: "/work" }],
     }],
     volumes: [{ name: "work", emptyDir: { sizeLimit: "8Mi" } }],
@@ -75,14 +78,14 @@ export function target(name: "allowed" | "blocked") {
 
 export type Run = "run-a" | "run-b";
 
-export function sandbox(name: Run, shutdownTime: Date) {
+export function sandbox(name: Run, shutdownTime: Date, gvisor = false) {
   assert(name === "run-a" || name === "run-b");
   return {
     apiVersion: "agents.x-k8s.io/v1beta1", kind: "Sandbox",
     metadata: { name, namespace },
     spec: {
       shutdownPolicy: "Delete", shutdownTime: shutdownTime.toISOString(), service: false,
-      podTemplate: { metadata: { labels: { role: "run", run: name } }, spec: podSpec(name) },
+      podTemplate: { metadata: { labels: { role: "run", run: name } }, spec: podSpec(name, gvisor) },
     },
   };
 }

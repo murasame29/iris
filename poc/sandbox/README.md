@@ -10,6 +10,9 @@ node --test --test-isolation=none poc/sandbox/*.test.ts
 
 # ローカルの使い捨てクラスタを作成して検証する
 npm run poc:sandbox
+
+# 別の使い捨てクラスタで gVisor の RuntimeClass を検証する
+npm run poc:gvisor
 ```
 
 実機検証には Linux、flock、Node.js 24.11.1 以上、[kind v0.33.0](https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0)、kubectl、curl、ローカルの Docker ソケットへのアクセスが必要。Linux x86_64 では対象版の kind が PATH にない場合、npm スクリプトが公式バイナリを一時ディレクトリへ取得し SHA-256 を照合する。終了時にそのバイナリを削除する。ホストから GitHub とコンテナレジストリへの通信が発生する。kind のノード作成にはホスト上の Docker 権限を使う。検証 Pod 内へソケットは渡さない。
@@ -36,6 +39,28 @@ WSL2 の Ubuntu 24.04.4 で Docker 29.5.3、kubectl 1.36.0、kind 0.33.0、Kuber
 | 期限切れによる自動削除 | 20 秒の期限到達までを含め、削除待ちは 22,010 ms |
 
 検証後に Run の Pod、Sandbox、PVC、Service が残っていないことを確認し、kind クラスタも削除した。
+
+## gVisor の検証
+
+`npm run poc:gvisor` は Linux x86_64 と `zstd`、`sha512sum` を必要とする。[導入スクリプト](install-gvisor.sh) は [gVisor 20261231.0](https://github.com/gvisor/gvisor/releases/tag/release-20261231.0) の [公式アーカイブ](https://gvisor.dev/docs/user_guide/install/) を取得し、固定した [SHA-512](https://storage.googleapis.com/gvisor/releases/release/20261231.0/x86_64/gvisor.tar.zstd.sha512) と照合する。ランダムなクラスタ名、kind のラベル、ローカルの API サーバーのポートが一致する使い捨てノード内でのみ、展開と [containerd の設定](https://gvisor.dev/docs/user_guide/containerd/configuration/)・再起動を行う。ホストに runsc をインストールしない。
+
+Run A・B は `runtimeClassName: iris-gvisor` を指定する。Controller の権限で RuntimeClass を省く操作も dry-run で拒否されることを調べる。起動時と readiness では `uname -r` が `4.19.0-gvisor` を返し、`/proc/net/dev` が `lo` だけを示すことを確認する。さらにノードで `crictl pods` の結果を Pod の UID と照合し、実行中のハンドラが `iris-gvisor` であることを確かめる。
+
+WSL2 のこの環境では gVisor 既定の `systrap` が起動時に `out of memory` を返した。専用ノード内で非 root の `/usr/bin/true` を使って再現したところ、デバッグログには `failed to install seccomp notify rules: device or resource busy` と記録された。ホストと Pod の seccomp 設定は維持し、この検証に限り `ptrace` を明示する。[上流の説明](https://gvisor.dev/docs/architecture_guide/platforms/) によると `ptrace` はサポート終了済みで、将来削除される見込み。本番への採用判断には、サポートされる実行方式での再検証が必要。
+
+gVisor では [`network=none`](https://gvisor.dev/docs/user_guide/networking/) を使い、NetworkPolicy も送受信を全拒否する。ループバックで自分の HTTP 応答を確認後、相手の Run と対照用の両 Pod の TCP 8080 へ接続し、経路がないことを確かめる。通常の検証で許可される `allowed` も対象に含める。先に行う CNI の初回通信テスト 3 件と対照用 Pod はノード既定のランタイムで動く。この 3 件は gVisor 内での CNI の有効性を示すものではない。
+
+2027-01-01 に WSL2、kind 0.33.0、Kubernetes 1.37.0、containerd 2.3.4 で 1 回測定した。Controller の dry-run は許可 2 件、拒否 11 件が期待どおりだった。
+
+| 検査 | 結果 |
+| --- | --- |
+| 共通の開始から Ready とランタイムの確認まで | A 4,800 ms、B 6,924 ms。両方で `iris-gvisor` を確認 |
+| TCP 8080 の疎通 | 両 Run ともループバックで自分の名前を取得。相手と対照用の 2 Pod への計 6 件は到達不能 |
+| 削除待ち | 正常終了した A は 1,437 ms、キャンセルした B は 180 ms |
+| 同名で A を再作成 | 4,785 ms。UID が変わり、前の作業領域とホームは残っていなかった |
+| 期限切れによる自動削除 | 作成前に 20 秒後を期限に指定。起動確認後の削除待ちは 16,305 ms |
+
+Run の Pod、Sandbox、PVC、Service が残っていないことを確認し、専用の kind クラスタを削除した。
 
 ## 権限と片付け
 
@@ -99,4 +124,4 @@ RoleBinding の設定後、Deployment を起動する前に、管理者が `kube
 
 この制限は Controller が指定する起動内容に適用される。管理側が入力を渡すために使う `kubectl exec` は別の権限であり、Controller の Role には含めない。
 
-kind の標準ランタイム上の検証は、CRD のライフサイクルと通信・マウント設定に限る。gVisor や Kata によるカーネル分離、他ノードからの到達性、全プロトコルの遮断、データの物理消去は未検証。要件を満たさない場合は同じ検査を Job で実行して比較する。
+kind の標準ランタイム上の検証は、CRD のライフサイクルと通信・マウント設定に限る。gVisor の検証範囲は上記の固定ワークロードに限る。Kata、他ノードからの到達性、全プロトコルの遮断、データの物理消去は未検証。要件を満たさない場合は同じ検査を Job で実行して比較する。

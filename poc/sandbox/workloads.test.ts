@@ -5,7 +5,7 @@ import { policy } from "./admission.ts";
 import { namespace, networkGuard } from "./resources.ts";
 import { checkWorkloads, installWorkloads, workloadPolicy, type Profile } from "./workloads.ts";
 
-const profiles = ["editor", "test", "kiro"] as const;
+const profiles = ["editor", "test", "kiro", "gvisor"] as const;
 
 test("workload checks select the controller identity, including requests for Pods outside the CNI prefix", () => {
   for (const profile of profiles) {
@@ -33,11 +33,12 @@ test("workload checks select the controller identity, including requests for Pod
   assert.throws(() => workloadPolicy("other" as Profile));
 });
 
-test("every approved template and ten distinct denials are checked as the controller without persisting Pods", () => {
+test("every approved template and each denial are checked as the controller without persisting Pods", () => {
   for (const profile of profiles) {
     const rule = workloadPolicy(profile);
     const reasons = [0, 1, 2, 2, 2, 3, 3, 3, 3, 4];
-    let accepted = profile === "test" ? 2 : 1;
+    if (profile === "gvisor") reasons.push(5);
+    let accepted = profile === "test" || profile === "gvisor" ? 2 : 1;
     const requests = new Set<string>();
     checkWorkloads((args, input, capture) => {
       assert.deepEqual(args, ["create", "--dry-run=server", "--as=" + controllerUser, "-f", "-"]);
@@ -48,11 +49,13 @@ test("every approved template and ten distinct denials are checked as the contro
       assert.equal(pod.metadata.namespace, namespace);
       if (accepted > 0) {
         assert.ok(pod.spec.containers[0].command[2].startsWith(networkGuard(`iris-${profile}`)));
+        assert.equal(pod.spec.runtimeClassName, profile === "gvisor" ? "iris-gvisor" : undefined);
         accepted--;
         return "";
       }
       const index = reasons.shift();
       assert.notEqual(index, undefined);
+      if (index === 5) assert.ok(!("runtimeClassName" in pod.spec));
       throw Object.assign(new Error("denied"), { stderr: rule.metadata.name + " " + rule.spec.validations[index!].message });
     }, profile);
     assert.equal(reasons.length, 0);
