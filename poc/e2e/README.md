@@ -57,6 +57,6 @@ Kiro の実測は Kiro CLI 2.37.0、v2 エンジン、ACP v1 を使用した。�
 
 ## GitHub App を使う場合
 
-[本人権限の手順](../identity/) に従い、2 つの検証用 Identity と固定 SHA を設定した場合のみ `npm run poc:e2e -- success --github` で実行する。上流から読む対象は非公開のテスト用リポジトリの `add.js` だけで、テストとワークフローは Iris 側の固定版を使う。本人トークンは管理側でのみ使用する。失効や確認エラーは拒否として扱う。
+[本人権限の手順](../identity/) に従い、検証先と 2 人分の GitHub App User Access Token を設定する。`node poc/identity/run.ts --github --preflight` が通ったら、A の権限を外す前に `npm run poc:e2e -- success --github` で実行する。上流から読む対象は非公開のテスト用リポジトリの `add.js` だけで、テストとワークフローは Iris 側の固定版を使う。本人トークンは管理側でのみ使用する。失効や確認エラーは拒否として扱う。
 
 強制終了時の片付けは [Gitea の手順](../gitea/) を参照。通常実行で使う一時リポジトリや資格情報は各実行に限定し、Docker のイメージキャッシュは残す。実モデル 3 種の比較、外部から届く Webhook の検証、プロセス再起動をまたぐ重複防止、ログの常時配信はこの検証の対象外。

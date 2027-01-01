@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import type { Report } from "../ci/verify.ts";
-import { fixture, githubFromEnv, type Read } from "../identity/github.ts";
+import { fixture, fixtureSha, githubFromEnv, type Read } from "../identity/github.ts";
 import { probeKiro, type KiroResult } from "../harness/kiro.ts";
 import { createRun } from "../lifecycle/run.ts";
 
@@ -161,7 +161,7 @@ async function runProbe(scenario: Scenario, live: boolean, kiro: boolean) {
   const other = await read("B");
   assert.ok(!other.ok && other.reason === "no_access", "B must not have access");
   console.log({ identity: live ? "GitHub App" : "simulated", harness: kiro ? "kiro-cli" : "fixed", scenario,
-    ...(live ? { sourceSha: process.env.IRIS_TEST_SHA } : {}) });
+    ...(live ? { sourceSha: process.env.IRIS_TEST_SHA ?? fixtureSha } : {}) });
   const state = controller(scenario, read, kiro ? async () => {
     const started = Date.now();
     const result = await probeKiro("once");

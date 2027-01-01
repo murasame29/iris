@@ -62,25 +62,35 @@ test("a slow success cannot re-open a task discarded by another request", async 
   assert.deepEqual(await pending, { ok: false, reason: "discarded" });
 });
 
+const install = { app_id: 10, account: { login: "example", type: "Organization" }, suspended_at: null,
+  repository_selection: "selected", permissions: { contents: "read", metadata: "read" } };
+
+function setupReply(url: string, init: RequestInit) {
+  const a = new Headers(init.headers).get("Authorization") === "Bearer ghu_dummy_a";
+  if (url.endsWith("/user")) return Response.json({ id: a ? 1 : 2 });
+  if (url.endsWith("/user/installations?per_page=100")) return Response.json({ total_count: 1, installations: [install] });
+}
+
 test("only the pinned add.js from the authenticated user's private fixture is read", async () => {
   const calls: [string, RequestInit][] = [];
   const read = github(settings, async (url, options) => {
     calls.push([url, options]);
-    if (url.endsWith("/user")) return Response.json({ id: 1 });
-    if (url.endsWith("/fixture")) return Response.json(response);
-    return new Response(fixture);
+    return setupReply(url, options) ?? (url.endsWith("/fixture") ? Response.json(response) : new Response(fixture));
   });
   assert.deepEqual(await read("A"), success);
-  assert.deepEqual(calls.map(([url]) => url), ["https://api.github.com/user",
+  assert.deepEqual(calls.map(([url]) => url), ["https://api.github.com/user", "https://api.github.com/user",
+    "https://api.github.com/user/installations?per_page=100", "https://api.github.com/user/installations?per_page=100",
     "https://api.github.com/repos/example/fixture",
     "https://api.github.com/repos/example/fixture/contents/add.js?ref=" + settings.ref]);
-  for (const [, init] of calls) {
+  for (const [i, [, init]] of calls.entries()) {
     assert.equal(init.method, "GET");
     assert.equal(init.redirect, "error");
-    assert.equal(new Headers(init.headers).get("Authorization"), "Bearer ghu_dummy_a");
+    assert.equal(init.cache, "no-store");
+    assert.equal(new Headers(init.headers).get("Authorization"), [1, 3].includes(i) ? "Bearer ghu_dummy_b" : "Bearer ghu_dummy_a");
   }
-  assert.deepEqual(await read("B"), { ok: false, reason: "reauthenticate" });
+  assert.deepEqual(await read("B"), { ok: false, reason: "unexpected_fixture" });
   assert.equal(new Headers(calls.at(-1)![1].headers).get("Authorization"), "Bearer ghu_dummy_b");
+  assert.ok(calls.at(-1)![0].endsWith("/fixture"));
 });
 
 test("wrong account, token kind, ambiguous identity or floating ref fails closed", () => {
@@ -90,15 +100,16 @@ test("wrong account, token kind, ambiguous identity or floating ref fails closed
   assert.throws(() => github({ ...settings, users: { ...settings.users, A: { id: "1", token: "ghs_installation" } } }));
 });
 
-for (const [status, reason] of [[401, "reauthenticate"], [404, "no_access"], [403, "unavailable"],
+for (const [status, reason] of [[401, "reauthenticate"], [404, "unavailable"], [403, "unavailable"],
   [429, "unavailable"], [503, "unavailable"], [0, "unavailable"]] as const) {
   test("no credential fallback or data disclosure when Contents returns " + (status || "a network error"), async () => {
     let fail = false;
     let calls = 0;
     const audit: object[] = [];
-    const read = github(settings, async url => {
+    const read = github(settings, async (url, init) => {
       calls++;
-      if (url.endsWith("/user")) return Response.json({ id: 1 });
+      const setup = setupReply(url, init);
+      if (setup) return setup;
       if (url.endsWith("/fixture")) return Response.json(response);
       if (!fail) return new Response(fixture);
       if (!status) throw new Error("sensitive network error ghu_dummy_a");
@@ -109,7 +120,7 @@ for (const [status, reason] of [[401, "reauthenticate"], [404, "no_access"], [40
     fail = true;
     assert.deepEqual(await a.request("A", "diff"), { ok: false, reason });
     assert.equal((await a.request("A", "logs")).ok, false);
-    assert.equal(calls, 6);
+    assert.equal(calls, 9);
     assert.doesNotMatch(JSON.stringify(audit), /sensitive|ghu_|return a/);
   });
 }
@@ -117,8 +128,8 @@ for (const [status, reason] of [[401, "reauthenticate"], [404, "no_access"], [40
 test("a public repo, write-capable account, or non-fixture file invalidates the experiment", async () => {
   for (const info of [{ ...response, private: false }, { ...response, permissions: { pull: true, push: true } },
     { ...response, full_name: "example/other" }, response]) {
-    const read = github(settings, async url => url.endsWith("/user") ? Response.json({ id: 1 })
-      : url.endsWith("/fixture") ? Response.json(info) : new Response("unexpected content"));
+    const read = github(settings, async (url, init) => setupReply(url, init)
+      ?? (url.endsWith("/fixture") ? Response.json(info) : new Response("unexpected content")));
     assert.deepEqual(await read("A"), { ok: false, reason: "unexpected_fixture" });
   }
 });
@@ -130,4 +141,19 @@ test("a denial after the event check but before delivery stops the stream", asyn
   const pending = a.stream("A").next();
   assert.deepEqual(await a.request("A", "logs"), denied);
   assert.deepEqual(await pending, { done: true, value: "discarded" });
+});
+
+test("an unexpected lookup exception discards the existing task without exposing the error", async () => {
+  const audit: object[] = [];
+  let fail = false;
+  const a = task("A", "one", async () => {
+    if (fail) throw new Error("dummy-secret");
+    return success;
+  }, event => audit.push(event));
+  await a.request("A", "fetch");
+  fail = true;
+  assert.deepEqual(await a.stream("A").next(), { done: true, value: "unavailable" });
+  fail = false;
+  assert.deepEqual(await a.request("A", "diff"), { ok: false, reason: "discarded" });
+  assert.doesNotMatch(JSON.stringify(audit), /dummy-secret|return a|edited/);
 });

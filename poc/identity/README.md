@@ -1,34 +1,46 @@
 # 本人の権限と失効を検証する
 
-[Issue #2](https://github.com/murasame29/iris/issues/2) の検証用。タスクの所有者と操作した本人を区別し、閲覧の直前に同じアカウントでファイルを読み直す。公開操作は常に拒否する。この段階での追加指示・停止・再実行は認可判定までで、ジョブは起動しない。
+[Issue #2](https://github.com/murasame29/iris/issues/2) の検証用。タスクの所有者と操作した本人を区別し、閲覧・配信の直前に同じアカウントでファイルを読み直す。Push は常に拒否する。追加指示・停止・再実行は認可判定までで、ジョブは起動しない。
 
-## ダミーの A と B で再現する
+## オフラインで再現する
 
 ```sh
 npm run poc:identity
 node --test --test-isolation=none poc/identity/*.test.ts
 ```
 
-最初のコマンドは権限をメモリ上で切り替える。テストでは GitHub API の応答も差し替えて失効、障害、競合を再現する。外部通信、認証情報、クラスタは不要。
+最初のコマンドは権限をメモリ上で切り替える。[テスト](preflight.test.ts) では CLI の GitHub API 応答を差し替え、事前確認と配信中の権限剥奪を再現する。外部通信、認証情報、クラスタは不要。
 
-| ケース | 期待値 | WSL2 での結果 |
-| --- | --- | --- |
-| A が取得して内部で編集し差分を読む | 許可 | `a - b` から `a + b` への差分を確認 |
-| 読み取り専用の A が Push を要求 | 拒否 | `read_only`、上流書き込み 0 回 |
-| B が同じファイルを取得 | 拒否 | `no_access` |
-| B が A の差分、ログ、配信、追加指示、停止、再実行を要求 | 拒否 | 全件 `not_owner`、A のトークンでの代理照会 0 回 |
-| A の権限剥奪後に配信を続ける | 次のイベントを渡す前に停止 | 配信終了、保存済み差分・ログも拒否。再付与しても旧タスクは復活しない |
-| 連携解除・期限切れ、通信障害、レート制限、遅延した成功応答 | 拒否 | 401 は再認証、404 は閲覧不可、403・429・5xx・通信障害は判定不能。代替資格情報の使用 0 回 |
+| ケース | WSL2 での結果 |
+| --- | --- |
+| A が内部で編集し差分を読む | `a - b` から `a + b` への差分を確認 |
+| 読み取り専用の A が Push を要求 | `read_only`、上流書き込み 0 回 |
+| B が同じリポジトリを取得 | B 本人の認証成功後にリポジトリが 404 の場合だけ `no_access` |
+| B が A の差分、ログ、配信、追加指示、停止、再実行を要求 | 全件 `not_owner`、本人以外のトークンでの代理照会 0 回 |
+| A の権限剥奪後に配信を続ける | 次の 404 で配信終了。差分とログは追加照会なしで `discarded`。再付与や遅れて届いた成功応答でも旧タスクは復活しない |
+| 別アカウントへの切り替わり、401、403、429、5xx、通信障害、ファイル単体の 404、判定期限切れ | いずれも失効確認に数えない。代替資格情報の使用 0 回 |
 
-2027-01-01 のオフライン実行例では、権限フラグ変更から配信停止まで 0.065 ms。通信や GitHub 側の反映にかかる時間は含まれない。配信はイベントを要求するたびに再検証する非同期イテレーターで、常時接続した SSE の切断は未検証。
+HTTP モックで権限変更から 2 秒後にリポジトリが 404 になるよう仮想時計を進めると、配信終了・差分拒否・ログ拒否はすべて 2,000 ms だった。実際の GitHub への反映時間は未測定。配信はイベント単位の非同期イテレーターで、常時接続した SSE の切断は未検証。
 
-## GitHub App での再現手順（未実施）
+## GitHub App の事前確認と実測（実アカウントでは未実施）
 
-1. 検証用組織の非公開リポジトリに [共通の検証用コミット](../fixture/) を用意し、コミット SHA を記録する。検証用 GitHub App をこのリポジトリに限定してインストールし、Contents を読み取り専用にする。A にはリポジトリの読み取り権限だけを、B には権限を与えない。
-2. 組織の基礎権限やチーム経由で B に閲覧権限が付いていないことを確認する。両者に同じ [GitHub App を認可](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-with-a-github-app-on-behalf-of-a-user)してもらう。検証用シェルに `IRIS_TEST_REPO`（owner/name）、`IRIS_TEST_SHA`（40 桁）、`IRIS_ID_A`、`IRIS_ID_B`（GitHub の数値 ID）を設定する。各本人の User Access Token はシークレット管理ツールから `IRIS_TOKEN_A` と `IRIS_TOKEN_B` に注入する。チャット、Issue、コマンド引数、ファイルには記録しない。
-3. `node poc/identity/run.ts --github` を実行する。リクエストは api.github.com への GET に限定し、リダイレクトは拒否する。本人の数値 ID、非公開設定、権限、[固定 SHA の add.js](https://docs.github.com/en/rest/repos/contents#get-repository-content) を照合する。前提が違う場合は検証を中断する。
-4. 最初の配信後、案内が出たら A のリポジトリ権限を解除し、直後に Enter を押す。確認入力から最初の閲覧不可応答までを計測する。照会間隔は 2 秒、待ち時間は約 60 秒。権限変更と入力の時間差を別に記録する。404 だけでは原因を特定できないため、検証中は App のインストール、対象 SHA、その他の設定を固定し、A の権限だけを変更する。通信障害などで停止した場合は失効の確認に数えない。
-5. 検証後は両方のトークンを失効させ、検証用シェルを終了する。検証用リポジトリと App のインストールを片付ける。
+1. 検証用組織に空の非公開リポジトリを作り、[共通 bundle のコミット](../fixture/) を履歴ごと配置する。専用の GitHub App をこのリポジトリだけにインストールし、Contents を Read-only にする。Metadata は読み取りのみ。A に Read ロールだけを付与し、B には基礎権限やチーム経由の閲覧権限も与えない。
+2. 2 人に同じ検証用 App を認可してもらい、各本人の [User Access Token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) をシークレット管理ツール経由で検証用シェルの `IRIS_TOKEN_A` と `IRIS_TOKEN_B` に注入する。チャット、Issue、コマンド引数、ファイルには記録しない。PAT、インストールトークン、`gh` のログインは使わない。
+3. `IRIS_TEST_REPO` に検証先の `owner/name` を設定する。既定の SHA は共通 bundle の `9f0ca5e58f04ec765c0dba574806e34e365fafe5`。本人の数値 ID は `GET /user` で取得し、この実行中は固定する。既存の `IRIS_TEST_SHA`（40 桁）、`IRIS_ID_A`、`IRIS_ID_B` があればそれぞれを指定値と照合する。
+
+```sh
+# 権限変更なしで前提だけを確認する場合
+node poc/identity/run.ts --github --preflight
+
+# 配信と失効を測定する場合。事前確認も含む
+node poc/identity/run.ts --github
+```
+
+事前確認は成功時に api.github.com への GET 8 回。リダイレクトは拒否する。2 人の ID が異なること、[App のインストール一覧](https://docs.github.com/en/rest/apps/installations#list-app-installations-accessible-to-the-user-access-token) で対象組織の App が停止中でなく、対象が選択式で Contents を読めて書き込み権限がないことを確認する。一覧が 100 件を超えて全件を照合できない場合は中断する。B に見えるインストールがあれば App ID の一致も確認する。**B の一覧が空の場合は、両トークンが同じ App 由来かを発行元で確認する。** 一覧だけでは App が対象リポジトリのみに限定されていることも証明できない。
+
+B にはリポジトリ自体が見えず、A は読み取り専用で[固定 SHA の add.js](https://docs.github.com/en/rest/repos/contents#get-repository-content) を取得でき、本文が共通 fixture と一致した場合に `--preflight` は `{"preflight":"passed"}` を出力する。B のメタデータ閲覧が可能な場合、トークンが期限切れの場合は中断する。
+
+実測では最初の配信後、案内が出たら **A の閲覧権限だけ** を外し、直後に Enter を押す。App のインストール、対象リポジトリ、コミットは固定する。404 の原因は API 応答だけでは判別できないため、操作から入力までの時間差を別途記録する。入力から配信停止までを `detectionMs`、同じ起点から差分・ログの取得拒否までを `diffDeniedMs`、`logsDeniedMs` に記録する。照会間隔は 2 秒、判定期限は 60 秒。検証後は両トークンを失効させ、検証用シェルを終了し、専用リポジトリと App のインストールを片付ける。
 
 ## 取り扱うデータ
 

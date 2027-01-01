@@ -1,4 +1,4 @@
-import type { Actor, Failure, Read } from "./github.ts";
+import type { Actor, Failure, Read, ReadResult } from "./github.ts";
 
 type Action = "fetch" | "diff" | "logs" | "stream" | "instruct" | "cancel" | "retry" | "push";
 type Denial = Failure | "not_owner" | "read_only" | "discarded";
@@ -32,7 +32,9 @@ export function task(owner: Actor, id: string, read: Read, audit: (event: Audit)
     if (actor !== owner) return record({ ok: false, reason: "not_owner" });
     if (action === "push") return record({ ok: false, reason: "read_only" });
     if (discarded || (!copy && action !== "fetch")) return record({ ok: false, reason: "discarded" });
-    const result = await read(actor);
+    let result: ReadResult;
+    try { result = await read(actor); }
+    catch { result = { ok: false, reason: "unavailable" }; }
     if (!result.ok) {
       discarded = true;
       copy = undefined;

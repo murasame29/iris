@@ -17,6 +17,11 @@ globalThis.fetch = async (url, options) => {
   const a = token === "Bearer ghu_dummy_a";
   if (!a && token !== "Bearer ghu_dummy_b") throw Error();
   if (url === "https://api.github.com/user") return Response.json({ id: a ? 1 : 2 });
+  if (url === "https://api.github.com/user/installations?per_page=100") {
+    const installations = a ? [{ app_id: 5, id: 4, account: { login: "iris", type: "Organization" },
+      repository_selection: "selected", permissions: { contents: "read", metadata: "read" }, suspended_at: null }] : [];
+    return Response.json({ total_count: installations.length, installations });
+  }
   const repo = "https://api.github.com/repos/iris/fixture";
   if (url === repo) {
     if (!a) return new Response("", { status: 404 });
