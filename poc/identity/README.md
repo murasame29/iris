@@ -32,6 +32,23 @@ HTTP モックで権限変更から 2 秒後にリポジトリが 404 になる�
 - 別のログ取得で失効を検知すると、待機中の 2 接続が終了した。差分取得で失効を検知した場合は、配信側の照会が完了する前に接続を閉じ、遅れて届いた許可を使わなかった。
 - クライアント側から切断すると、その接続の待機だけを解除した。タスクは引き続き利用できた。
 
+## GitHub App の Web 認可で失効を測る
+
+[ブラウザ認可](web.ts) は [GitHub App の Web application flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app) を使う。Device Flow は不要。検証先は [固定の bundle](../fixture/) を置いた非公開リポジトリ 1 件と、同じ組織が所有する Contents・Metadata 読み取り専用の App に限る。
+
+1. App の General で Redirect URI に `http://127.0.0.1:48731/callback` を追加し、ワイルドカードを無効にして保存する。App のインストール先は検証リポジトリだけにする。Client secret を用意し、秘密値を環境変数、コマンド、チャットに書かない。
+2. 基本権限が None の検証用組織で、一般メンバー A に対象の Read だけを付与する。B も試す場合は、A とは別の一般メンバーで対象を閲覧できないことを確認する。管理者は両者の代わりになれない。
+3. オーナーとして `gh` にログインした WSL で次のどちらかを実行する。管理者の CLI は事前の登録確認のみ。閲覧には A または B 自身の App トークンを使う。
+
+```sh
+npm run poc:github:web -- OWNER/REPO APP_SLUG A_LOGIN
+npm run poc:github:web -- OWNER/REPO APP_SLUG A_LOGIN B_LOGIN
+```
+
+4. 端末の非表示入力で Client secret を渡す。表示されたリンクを、指定したユーザーがログインした同じ端末のブラウザで開く。2 人なら A、B の順に別のブラウザプロファイルを使う。認可 URL、コード、トークンは共有しない。ループバック受信は 1 件ずつで、待機は 10 分。送信元の [issuer](https://github.com/.well-known/oauth-authorization-server/login/oauth)、state、PKCE S256、ユーザー名と数値 ID を照合する。リフレッシュトークンは保存・使用しない。
+5. [確認処理](browser.ts) は認可に成功してから固定課題を内部 CI で検証する。1 人の場合は管理者の設定確認で得た App・インストール・リポジトリの ID と A に見える 1 件を突き合わせる。B の確認は行わない。2 人の場合は [A と B の確認](guided.ts) から実行する。
+6. 「A の閲覧権限を外し」と表示されたら、管理者が A の直接付与された Read だけを外し、端末で直後に Enter を押す。App やリポジトリには触れない。確認後 60 秒以内に本人のリポジトリ照会で 404 を観測し、配信終了と差分・ログ拒否を確認する。認証切れや通信障害は失効測定の成功に数えない。途中で停止した場合も、一時付与した Read を回収する。終了後は不要な認可と検証用 Client secret を取り消す。
+
 ## GitHub CLI で固定ファイルを読み取る
 
 [GitHub CLI 専用コマンド](cli.ts) は組織のオーナー 1 人で、実際の GitHub から [通し検証](../e2e/) に進める。github.com にログイン済みの `gh` を使う。対象は専用の非公開リポジトリに配置した [固定 bundle](../fixture/) のみ。Device Flow、GitHub App、追加アカウント、モデルの契約は不要。

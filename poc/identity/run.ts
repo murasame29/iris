@@ -10,6 +10,15 @@ export async function probeIdentity(read: Read, audit: (event: object) => void,
   const b = task("B", "task-b", read, audit);
   const other = await b.request("B", "fetch");
   assert.ok(!other.ok && other.reason === "no_access", "Check both identities, the selected App installation and B's access");
+  return checkMember(read, audit, true, confirm, wait, now);
+}
+
+export async function probeMember(read: Read, audit: (event: object) => void, confirm: () => Promise<void>) {
+  return checkMember(read, audit, false, confirm, () => sleep(2000), () => performance.now());
+}
+
+async function checkMember(read: Read, audit: (event: object) => void, pair: boolean,
+    confirm: (() => Promise<void>) | undefined, wait: () => Promise<void>, now: () => number) {
   const a = task("A", "task-a", read, audit);
   assert.ok((await a.request("A", "fetch")).ok, "A must have read-only access to the private fixture");
   if (!confirm) return { preflight: "passed" };
@@ -17,7 +26,7 @@ export async function probeIdentity(read: Read, audit: (event: object) => void,
   assert.ok((await a.request("A", "diff")).ok);
   const push = await a.request("A", "push");
   assert.ok(!push.ok && push.reason === "read_only", "Push must be denied");
-  for (const op of ["diff", "logs", "stream", "instruct", "cancel", "retry"] as const) {
+  if (pair) for (const op of ["diff", "logs", "stream", "instruct", "cancel", "retry"] as const) {
     const result = await a.request("B", op);
     assert.ok(!result.ok && result.reason === "not_owner", "B cannot use A's task");
   }
