@@ -79,3 +79,32 @@ for key in ("credits_used", "credits_plan", "credits_overage", "cost_usd"):
   assert.equal(child.status, 0, child.stderr);
   assert.equal(child.stdout, "");
 });
+
+test("the local Crew verifier rejects modified inputs before writing or starting a process", () => {
+  const check = `
+import runpy, sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+probe = runpy.run_path(sys.argv[1])
+original = probe["fixture_source"]().decode()
+fixed = original.replace("a - b", "a + b")
+with TemporaryDirectory() as scratch:
+    root = Path(scratch)
+    with patch("subprocess.run", side_effect=RuntimeError("unexpected execution")):
+        for source, reply in [(original + " ", fixed), (original, fixed + "// extra"), (original, original)]:
+            try:
+                probe["verify"](root, source, reply)
+            except ValueError:
+                continue
+            raise RuntimeError("unexpected local verification")
+        assert not list(root.iterdir())
+    probe["verify"](root, original, fixed.rstrip("\\n"))
+    assert probe["state"]["passed"] == 2
+`;
+  const child = spawnSync("python3", ["-IBS", "-c", check, join(import.meta.dirname, "crew-live.py"), process.execPath], {
+    cwd: "/tmp", env: {}, encoding: "utf8", timeout: 15000,
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout, "");
+});

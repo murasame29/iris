@@ -36,7 +36,19 @@ def eligible(u):
             and u["credits_plan"] - u["credits_used"] >= 20)
 
 
+def fixture_source():
+    source = (HERE.parents[1] / "fixtures/add/add.js").read_bytes()
+    if hashlib.sha256(source).hexdigest() != "75cfacb7faac086c50b23ac4b29a709eb8680999e6756f620ca76d42aba07cab":
+        raise ValueError("Unrecognized fixture source")
+    return source
+
+
 def verify(root, source, reply):
+    # No repository or model-supplied program can be selected for local execution.
+    original = fixture_source().decode()
+    fixed = original.replace("a - b", "a + b")
+    if source != original or reply not in (fixed, fixed.rstrip("\n")):
+        raise ValueError("Unrecognized fixture edit")
     test = root / "verification"
     test.mkdir()
     node = Path(sys.argv[2]).resolve(strict=True)
@@ -46,9 +58,10 @@ def verify(root, source, reply):
         "package.json": "5d30fca65946c4cee4120bf13d89aeddd743d0163282c16ab2435fb7ad7697fd",
     }.items():
         data = (HERE.parents[1] / "fixtures/add" / name).read_bytes()
-        assert hashlib.sha256(data).hexdigest() == digest
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("Unrecognized fixture input")
         (test / name).write_bytes(data)
-    for text, passed in ((source, 0), (reply, 2)):
+    for text, passed in ((original, 0), (fixed if reply == fixed else fixed.rstrip("\n"), 2)):
         (test / "add.js").write_text(text)
         result = subprocess.run([node, "--permission", f"--allow-fs-read={test}", "--test",
                                  "--test-isolation=none", "--test-reporter=tap", "add.test.js"],
@@ -78,8 +91,7 @@ async def run(root, login, mode):
     work = root / "work"
     work.mkdir()
     assert data_home() == home
-    source = (HERE.parents[1] / "fixtures/add/add.js").read_bytes()
-    assert hashlib.sha256(source).hexdigest() == "75cfacb7faac086c50b23ac4b29a709eb8680999e6756f620ca76d42aba07cab"
+    source = fixture_source()
     expected = source.decode().replace("a - b", "a + b")
     spec = root / "task.yaml"
     spec.write_text("agents:\n  fix:\n    prompt: " + json.dumps(SPEC + source.decode()) + "\n")
@@ -162,7 +174,6 @@ async def run(root, login, mode):
                 # Supply the actual candidate, never an assumed answer or verdict.
                 reply = runner.current_run.tasks[0].result
                 state["stage"] = "candidate"
-                assert reply in (expected, expected.rstrip("\n"))
                 verify(root, source.decode(), reply)
                 blocks[0]["text"] += (
                     "\nReview evidence for this text-only transformation. The execution task was to return corrected "

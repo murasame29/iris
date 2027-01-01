@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 type Attempt = { sha: string; runId: string };
@@ -12,8 +12,40 @@ export type Report = Attempt & {
   log: string[];
 };
 
-// The two tests and this verifier are part of the trusted fixture.
 const required = 2;
+const pins = {
+  "add.js": "75cfacb7faac086c50b23ac4b29a709eb8680999e6756f620ca76d42aba07cab",
+  "add.test.js": "0e0ad34231bda9587d2308d0bc9038e610da6010791a0c3dc3db6387c2be0b1a",
+  "package.json": "5d30fca65946c4cee4120bf13d89aeddd743d0163282c16ab2435fb7ad7697fd",
+};
+
+function sample(path: string) {
+  // Inspect the opened file itself. A symlink or FIFO must not redirect or stall the check.
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    const bytes = Buffer.alloc(4096);
+    if (!stat.isFile() || stat.size >= bytes.length || readSync(fd, bytes) !== stat.size) {
+      throw Error("Invalid fixture file");
+    }
+    return bytes.subarray(0, stat.size);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function materialize(cwd: string, dir: string) {
+  for (const [name, hash] of Object.entries(pins)) {
+    const original = sample(join(import.meta.dirname, "../../fixtures/add", name));
+    if (createHash("sha256").update(original).digest("hex") !== hash) throw Error("Invalid fixture template");
+    const actual = sample(join(cwd, name));
+    // Checkout bytes only select between known samples. Never execute or copy them.
+    const approved = name === "add.js" && !actual.equals(original)
+      ? Buffer.from(original.toString().replace("a - b", "a + b")) : original;
+    if (!actual.equals(approved)) throw Error("Unexpected fixture content");
+    writeFileSync(join(dir, name), approved, { flag: "wx", mode: 0o600 });
+  }
+}
 
 export function accepted(expected: Attempt, actual: Report | undefined): boolean {
   return !!actual && /^[a-f0-9]{40}$/.test(expected.sha) && !!expected.runId
@@ -29,14 +61,16 @@ export function verify(cwd: string, runId: string, negativeControl = false): Rep
   }).trim();
   const args = ["--test", "--test-isolation=none", "--test-reporter=tap"];
   if (negativeControl) args.push("--test-name-pattern=^iris-no-match$");
-  const dir = mkdtempSync(join(tmpdir(), "iris-tap-"));
+  const dir = mkdtempSync("/tmp/iris-tap-");
   let exit: number | null;
   let tap: string;
   try {
+    materialize(cwd, dir);
     const report = join(dir, "result.tap");
     const result = spawnSync(process.execPath, [
+      "--permission", `--allow-fs-read=${dir}`, `--allow-fs-write=${report}`,
       ...args, `--test-reporter-destination=${report}`, "add.test.js",
-    ], { cwd, stdio: "ignore", env: { PATH: "/usr/bin:/bin" }, timeout: 10_000 });
+    ], { cwd: dir, stdio: "ignore", env: {}, timeout: 10_000 });
     if (result.error) throw result.error;
     exit = result.status;
     tap = readFileSync(report, "utf8");
