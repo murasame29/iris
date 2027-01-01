@@ -1,66 +1,61 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ArrowUp, Box, Check, ChevronDown, CircleCheck, CircleHelp, Clock3, Cpu, GitBranch, GitCommitHorizontal,
-  GitPullRequestDraft, Laptop, Menu, Plus, RotateCcw, Square, Terminal, X,
+  ChevronDown, CircleHelp, GitBranch, Languages, Laptop, Menu, Moon, PanelLeft, Plus, Search, Square, Sun, X,
 } from "lucide-react";
-import type { ReviewRun, Start } from "../../poc/web/types.ts";
-import { CopyButton, harnesses, Review, short, Status, Timeline, when } from "./review.tsx";
+import type { ReviewRun } from "../../poc/web/types.ts";
+import { LocaleProvider, useLocale, type Locale } from "./locale.tsx";
+import { Approval, Composer, Dialog } from "./forms.tsx";
+import { Conversation, harnesses, Review, type Tab } from "./review.tsx";
+import "@fontsource-variable/geist";
+import "@fontsource-variable/jetbrains-mono";
 import "@fontsource-variable/noto-sans-jp";
 import "./style.css";
 
-function Dialog({ title, close, children }: { title: string; close(): void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { ref.current?.showModal(); }, []);
-  return <dialog onCancel={close} ref={ref} aria-labelledby="dialog-title">
-    <header><h2 id="dialog-title">{title}</h2><button className="icon" aria-label="閉じる" onClick={close}><X /></button></header>
-    {children}
-  </dialog>;
-}
-
-function Choice({ value, onChange }: { value: Start["harness"]; onChange(v: Start["harness"]): void }) {
-  return <label className="choice"><Terminal /><select value={value} aria-label="ハーネス"
-    onChange={e => onChange(e.target.value as Start["harness"])}>
-    {Object.entries(harnesses).map(([key, name]) => <option value={key} key={key}>{name}</option>)}
-  </select><ChevronDown /></label>;
-}
-
-function Composer({ create, busy, submit, initial }: {
-  create?: boolean; busy: boolean; submit(data: Start): Promise<boolean>; initial: Start["harness"];
-}) {
-  const [harness, choose] = useState(initial);
-  const [retry, setRetry] = useState(false);
-  const [text, setText] = useState(create ? "加算関数の不具合を修正" : "");
-  return <form onSubmit={async e => {
-    e.preventDefault();
-    if (!text.trim() || busy) return;
-    if (await submit({ instruction: text.trim(), harness, scenario: retry ? "retry" : "direct" })) setText("");
-  }}>
-    {create && <p>固定課題の add.js を修正します。入力は依頼の記録に使い、モデルには送信しません。</p>}
-    <div className="composer">
-      <textarea aria-label={create ? "依頼内容" : "追加指示"} placeholder="追加の指示を入力して再実行…" rows={create ? 3 : 2}
-        maxLength={1000} value={text} onChange={e => setText(e.target.value)}
-        onKeyDown={e => {
-          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.form?.requestSubmit();
-        }} />
-      <div className="controls">
-        <Choice value={harness} onChange={choose} />
-        <button className="retry" type="button" aria-pressed={retry} onClick={() => setRetry(!retry)}
-          title="一度誤った修正を入れてから再修正します"><RotateCcw />再修正あり{retry && <Check />}</button>
-        <div className="grow" />
-        <button className="primary send" aria-label={create ? "タスクを開始" : "再実行"} disabled={busy || !text.trim()}>
-          {create && "開始"}<ArrowUp /></button>
-      </div>
-    </div>
-    {!create && <small className="hint">固定課題を元の SHA から再実行します。入力は実行記録にのみ保存されます。</small>}
-  </form>;
-}
-
 const endpoint = "/api/runs";
 function App() {
+  const { t, title, locale, setLocale } = useLocale();
+  const [theme, setTheme] = useState(() => {
+    try { return localStorage.getItem("iris.theme") === "light" ? "light" : "dark"; }
+    catch { return "dark"; }
+  });
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 1040);
+  const [collapsed, collapse] = useState(false);
+  const [expanded, expand] = useState(false);
+  const [tab, change] = useState<Tab>("changes");
+  const [search, filter] = useState("");
+  const find = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem("iris.theme", theme); } catch { /* The theme still applies in this tab. */ }
+  }, [theme]);
+  useEffect(() => {
+    const responsive = window.matchMedia("(max-width: 1039px)");
+    function resize() {
+      setNarrow(responsive.matches);
+      setMenu(false);
+      expand(false);
+    }
+    function shortcut(e: KeyboardEvent) {
+      if (document.querySelector("dialog[open]")) return;
+      if (e.key === "Escape") { setMenu(false); expand(false); }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (responsive.matches) setMenu(true);
+        else collapse(false);
+        requestAnimationFrame(() => find.current?.focus());
+      }
+    }
+    responsive.addEventListener("change", resize);
+    window.addEventListener("keydown", shortcut);
+    return () => {
+      responsive.removeEventListener("change", resize);
+      window.removeEventListener("keydown", shortcut);
+    };
+  }, []);
   const [runs, setRuns] = useState<ReviewRun[]>([]);
   const [selected, select] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(false);
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -72,9 +67,12 @@ function App() {
   const latest = history[0]?.id === run?.id;
   const blocked = busy || offline || runs.some(r => r.state === "running") || runs.length >= 20;
   const last = run?.checks.at(-1);
-  const close = () => { setDialog(undefined); setError(""); };
-  const openNew = () => { setMenu(false); setError(""); setDialog("new"); };
-  function choose(id: string) { select(id); setMenu(false); setError(""); }
+  const close = () => { setDialog(undefined); setError(false); };
+  const openNew = () => { filter(""); setMenu(false); setError(false); setDialog("new"); };
+  function choose(id: string) {
+    select(id); setMenu(false); setError(false); change("changes"); expand(false);
+    if (window.innerWidth <= 765) window.scrollTo({ top: 0 });
+  }
   async function refresh() {
     const ticket = ++request.current;
     try {
@@ -103,7 +101,7 @@ function App() {
   async function send(path: string, body: object) {
     if (busy) return false;
     setBusy(true);
-    setError("");
+    setError(false);
     try {
       const response = await fetch(endpoint + path, { method: "POST",
         headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -112,91 +110,99 @@ function App() {
       close();
       return true;
     } catch {
-      setError("操作を完了できませんでした。最新の実行状態を確認してください。");
+      setError(true);
       return false;
     } finally { await refresh(); setBusy(false); }
   }
-  const alert = offline ? "ローカルサーバーに接続できません。起動を確認して再読み込みしてください。" : error;
-  const markdown = run && last ? "## " + run.title + "\n\nadd.js で減算していた処理を加算に修正しました。\n\n"
-    + "- 変更先  iris-lab/add · main\n- 修正 SHA  " + run.headSha + "\n- CI  " + last.runId
-    + " (" + last.passed + "/" + last.tests + " 件成功)\n" : "";
-  return <div className="layout">
-    {menu && <button aria-label="ナビゲーションを閉じる" className="scrim" onClick={() => setMenu(false)} />}
-    <nav className={menu ? "show" : ""}>
-      <div className="logo"><img src="/assets/iris.svg" width="31" alt="" />Iris</div>
-      <button className="new" onClick={openNew} disabled={blocked}><Plus />新しいタスク</button>
-      <div className="navtitle">タスク<span>{tasks.length}</span></div>
-      <div className="tasks">{tasks.map(item => <button key={item.taskId} aria-current={item.taskId === run.taskId}
+  const alert = offline ? t("ローカルサーバーに接続できません。起動を確認して再読み込みしてください。",
+    "Cannot reach the local server. Check that it is running and reload.") : error ?
+    t("操作を完了できませんでした。最新の実行状態を確認してください。", "Action failed. Check the latest run and try again.") : "";
+  const showNav = narrow ? menu : !collapsed;
+  const toggle = () => narrow ? setMenu(!menu) : collapse(!collapsed);
+  const toggleName = narrow ? t("タスク一覧", "Task list") :
+    showNav ? t("サイドバーを閉じる", "Hide sidebar") : t("サイドバーを開く", "Show sidebar");
+  const themeName = theme === "dark" ? t("ライトモードに切り替え", "Switch to light mode") : t("ダークモードに切り替え", "Switch to dark mode");
+  const shown = tasks.filter(r => title(r).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const canApprove = !busy && latest && !offline;
+  const inspect = (value: Tab) => {
+    change(value);
+    if (window.innerWidth <= 765) document.getElementById("review")?.scrollIntoView({ block: "start" });
+  };
+  return <div className={"layout" + (showNav ? " with-sidebar" : "") + (expanded ? " expanded" : "")}>
+    {narrow && menu && <button aria-label={t("閉じる", "Close")} className="scrim" onClick={toggle} />}
+    {showNav && <nav aria-label={t("タスク", "Tasks")}>
+      <div className="brand"><img src="/assets/iris.svg" width="26" alt="" />Iris<div className="grow" />
+        <button className="icon" title={narrow ? t("閉じる", "Close") : toggleName} aria-label={narrow ? t("閉じる", "Close") : toggleName}
+          onClick={toggle}>{narrow ? <X /> : <PanelLeft />}</button>
+      </div>
+      <button className="new" onClick={openNew} disabled={blocked}><Plus />{t("新しいタスク", "New task")}</button>
+      <label className="search"><Search /><input ref={find} aria-label={t("タスクを検索", "Search tasks")}
+        placeholder={t("タスクを検索", "Search tasks")} value={search} onChange={e => filter(e.target.value)} />
+        {search ? <button className="icon" aria-label={t("検索をクリア", "Clear search")} onClick={() => filter("")}><X /></button>
+          : <kbd>{navigator.platform.startsWith("Mac") ? "⌘ K" : "Ctrl K"}</kbd>}</label>
+      <h2 className="navtitle">{t("最近のタスク", "Recent tasks")}</h2>
+      <div className="tasks">{shown.map(item => <button key={item.taskId} aria-current={item.taskId === run.taskId}
         onClick={() => choose(item.id)}>
-        <i className={item.state} /><div><strong>{item.title}</strong><small>{harnesses[item.harness]} · {when(item.startedAt)}</small></div>
-      </button>)}</div>
+        <i className={item.state} /><div><strong dir="auto" title={title(item)}>{title(item)}</strong>
+          <small>{harnesses[item.harness]}<time>{new Date(item.startedAt).toLocaleTimeString(locale === "ja" ? "ja-JP" : "en-US",
+            { hour: "2-digit", minute: "2-digit" })}</time></small></div>
+      </button>)}
+      {!shown.length && search && <p>{t("該当するタスクがありません", "No matching tasks")}</p>}</div>
       <button className="about" onClick={() => { setMenu(false); setDialog("help"); }}>
-        <Laptop /><div>ローカル検証<small>固定課題 · モデル未接続</small></div><CircleHelp /></button>
-    </nav>
-    <main>
+        <Laptop /><div>{t("ローカル検証", "Local session")}<small>{t("モデル未接続", "No model connected")}</small></div><CircleHelp /></button>
+    </nav>}
+    <main inert={narrow && menu}>
       <div className="top">
-        <button className="mobile icon" aria-label="タスク一覧" onClick={() => setMenu(true)}><Menu /></button>
-        <Box />iris-lab <span>/</span> <strong>add</strong>
-        <code className="branch"><GitBranch />main</code><div className="grow" />
-        <button className="mode" onClick={() => setDialog("help")}><Cpu /> 固定課題 <CircleHelp /></button>
+        {(narrow || !showNav) && <button className="icon" aria-label={toggleName} title={toggleName} onClick={toggle}>
+          {narrow ? <Menu /> : <PanelLeft />}</button>}
+        <span className="repo">iris-lab <span>/</span> <strong>add</strong></span>
+        <span className="branch"><GitBranch />main</span>
+        <div className="grow" />
+        <button className="mode" onClick={() => setDialog("help")}><Laptop />{t("固定課題", "Local fixture")}</button>
+        <span className="separator" />
+        <label className="language"><Languages />
+          <select aria-label={t("言語", "Language")} value={locale} onChange={e => setLocale(e.target.value as Locale)}>
+            <option lang="ja" value="ja">日本語</option><option lang="en" value="en">English</option>
+          </select><ChevronDown /></label>
+        <button className="icon" title={themeName} aria-label={themeName} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+          {theme === "dark" ? <Sun /> : <Moon />}</button>
       </div>
-      <div className="page">
-        {alert && !dialog && <p role="alert">{alert}</p>}
-        {runs.length >= 20 && <p role="alert">実行上限の 20 件に達しました。新しい検証にはサーバーを再起動してください。</p>}
-        {!run ? <div className="empty"><p>ローカル検証の準備中です。</p>
-          <button className="secondary" disabled={blocked} onClick={openNew}>新しいタスク</button></div> : <>
-          <header className="summary">
-            <div>
-              <div className="heading"><h1>{run.title}</h1><Status run={run} /></div>
-              <div className="meta"><span><Terminal />{harnesses[run.harness]}</span><b>·</b>
-                <span><Clock3 />{when(run.startedAt)}</span><b>·</b>
-                <span><GitCommitHorizontal /><code>{short(run.baseSha)}{run.headSha && " → " + short(run.headSha)}</code></span>
-              </div>
-            </div>
-            {run.state === "running" && <button className="secondary" disabled={busy}
-              onClick={() => send("/" + run.id + "/cancel", {})}><Square />停止</button>}
-            {run.state === "succeeded" && <button className={run.approved ? "secondary" : "primary"}
-              disabled={!latest && !run.approved} onClick={() => setDialog("approval")}><GitPullRequestDraft />
-              {run.approved ? "承認内容を表示" : "Draft PR を確認"}</button>}
-          </header>
-          <div className="workspace">
-            <div className="content">
-              <Review run={run} history={history} select={choose} key={run.id} />
-              <section className="follow"><h2>追加指示</h2>
-                <Composer key={run.id} initial={run.harness} busy={blocked}
-                  submit={input => send("", { ...input, taskId: run.taskId })} /></section>
-            </div>
-            <Timeline run={run} latest={latest} />
-          </div>
-        </>}
-      </div>
+      {alert && !dialog && <p role="alert">{alert}</p>}
+      {runs.length >= 20 && <p role="alert">{t("実行上限の 20 件に達しました。検証を続けるにはサーバーを再起動してください。",
+        "You reached the 20-run limit. Restart the local server to start a new session.")}</p>}
+      {!run ? <div className="empty"><p>{t("ローカル検証の準備中です。", "Preparing your local session…")}</p>
+        <button className="secondary" disabled={blocked} onClick={openNew}>{t("新しいタスク", "New task")}</button></div> :
+        <div className="workspace">
+          <section className="conversation" aria-label={t("タスクの会話", "Task conversation")}>
+            <header className="taskbar">
+              <h1 dir="auto" title={title(run)}>{title(run)}</h1>
+              {run.state === "running" ? <button className="stop" disabled={busy}
+                onClick={() => send("/" + run.id + "/cancel", {})}><Square />{t("停止", "Stop")}</button> :
+                <button className="run-number" onClick={() => inspect("history")}>
+                  {t("実行", "Run")} #{history.length - history.indexOf(run)} <ChevronDown /></button>}
+            </header>
+            <Conversation run={run} key={run.id} first={history.at(-1)?.id === run.id} latest={latest} inspect={inspect} />
+            <Composer key={"form-" + run.id} initial={run.harness} busy={blocked}
+              submit={input => send("", { ...input, taskId: run.taskId })} />
+          </section>
+          <Review run={run} history={history} select={choose} tab={tab} change={change} expand={() => expand(!expanded)}
+            expanded={expanded} approve={() => setDialog("approval")} enabled={run.approved || canApprove} />
+        </div>}
     </main>
-    {dialog === "new" && <Dialog title="新しいタスク" close={close}>
+    {dialog === "new" && <Dialog title={t("新しいタスク", "New task")} close={close}>
       <Composer create initial="codex-acp" busy={blocked} submit={input => send("", input)} />
       {alert && <p role="alert">{alert}</p>}
     </Dialog>}
-    {dialog === "help" && <Dialog title="ローカル検証について" close={close}>
-      <p>add.js の加算バグを直す固定課題です。3 種のハーネスは同じ固定の修正案を返します。モデルや GitHub には接続しません。</p>
-      <p>「再修正あり」を選ぶと、最初の修正でテストに失敗し、次の修正で成功します。実際の Git 差分と通信を遮断した Docker のテスト結果を確認できます。</p>
-      <p>1 回の起動で最大 20 件を実行できます。サーバーを終了すると記録は消えます。</p>
+    {dialog === "help" && <Dialog title={t("ローカル検証について", "About this local session")} close={close}>
+      <p>{t("add.js の加算バグを直す固定課題です。どのハーネスを選んでも、同じ固定の修正案を使います。モデルや GitHub には接続しません。",
+        "This fixture fixes an addition bug in add.js. All three harnesses use the same preset edit. No model or GitHub connection is used.")}</p>
+      <p>{t("「再修正あり」では一度誤った修正を行い、次の修正でテストが成功します。差分は Git から復元し、テストは通信を遮断した Docker で実行します。",
+        "Simulate retry introduces an incorrect edit before applying the fix. Git provides the diff. Tests run in Docker with networking disabled.")}</p>
+      <p>{t("最大 20 件まで実行できます。サーバーを終了すると入力や履歴は消えます。",
+        "You can run up to 20 times per session. Stopping the server clears messages and history.")}</p>
     </Dialog>}
-    {dialog === "approval" && run && last && <Dialog title="Draft PR の確認" close={close}>
-      <div className="draft"><strong>{run.title}</strong><p>add.js で減算していた処理を加算に修正しました。</p>
-        <code><GitBranch />iris-lab/add · main</code><code><GitCommitHorizontal />{short(run.baseSha)} → {short(run.headSha!)}</code>
-        <code className="plus"><CircleCheck />{last.passed}/{last.tests} 件成功 · CI {short(last.runId)}</code>
-        <details><summary>SHA と CI ID をすべて表示</summary>
-          <dl><dt>ベース SHA</dt><dd>{run.baseSha}</dd><dt>修正 SHA</dt><dd>{run.headSha}</dd>
-            <dt>CI 実行 ID</dt><dd>{last.runId}</dd></dl>
-        </details>
-      </div>
-      <p>承認はこの端末の検証用です。GitHub に PR は作成されません。</p>
-      {alert && <p role="alert">{alert}</p>}
-      <footer><CopyButton label="下書きをコピー" value={markdown} /><div className="grow" />
-        {run.approved ? <span className="plus"><CircleCheck />承認済み</span> :
-          <button className="primary" disabled={busy || !latest || offline}
-            onClick={() => send("/" + run.id + "/approve", { headSha: run.headSha, ciRunId: last.runId })}>
-            <Check />ローカルで承認</button>}</footer>
-    </Dialog>}
+    {dialog === "approval" && run && last && <Approval run={run} close={close} alert={alert} enabled={canApprove}
+      approve={() => send("/" + run.id + "/approve", { headSha: run.headSha, ciRunId: last.runId })} />}
   </div>;
 }
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(<LocaleProvider><App /></LocaleProvider>);

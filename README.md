@@ -8,7 +8,7 @@ Kubernetes 上で動くセルフホスト型の開発エージェント基盤。
 
 ## 実装済みの範囲
 
-- [Web UI](apps/web/) は `npm run demo:web` で起動する。使い捨て PostgreSQL と通信を遮断した Docker で固定課題を実行し、[内部 Git の差分](packages/internal-git/workspace.md)、CI の結果と修正履歴を確認できる。モデルには接続しない。
+- [日本語・英語対応の Web UI](apps/web/) は `npm run demo:web` で起動する。使い捨て PostgreSQL と通信を遮断した Docker で固定課題を実行し、[内部 Git の差分](packages/internal-git/workspace.md)、CI の結果と修正履歴を確認できる。モデルには接続しない。
 - [共通実行インターフェース](packages/harness/) で Codex ACP、Kiro CLI、Kiro Crew を選択し、期限とキャンセルを扱う。通常枠の利用を明示的に許可していない有料経路は開始しない。
 - [単一ユーザー向け API](apps/api/) で Task と Run の作成・参照、停止、SSE での状態配信、成功した修正の差分と CI の取得を行う。本人確認とリポジトリ権限の照会は呼び出し側から渡す。
 - [PostgreSQL](packages/tasks/) に試行の取得と結果を記録し、[Controller](apps/controller/) が実行中の権限・停止と UID による回収を扱う。同じ試行を複数のワーカーに渡しても開始できるのは 1 件だけ。

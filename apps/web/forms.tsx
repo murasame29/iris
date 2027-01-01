@@ -1,0 +1,91 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  ArrowUp, Check, ChevronDown, CircleCheck, GitBranch, GitCommitHorizontal, RotateCcw, Terminal, X,
+} from "lucide-react";
+import type { ReviewRun, Start } from "../../poc/web/types.ts";
+import { useLocale } from "./locale.tsx";
+import { CopyButton, harnesses, short } from "./review.tsx";
+
+export function Dialog({ title, close, children }: { title: string; close(): void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const { t } = useLocale();
+  useEffect(() => { ref.current?.showModal(); }, []);
+  return <dialog onCancel={close} ref={ref} aria-labelledby="dialog-title">
+    <header><h2 id="dialog-title">{title}</h2><button className="icon" aria-label={t("閉じる", "Close")} onClick={close}><X /></button></header>
+    {children}
+  </dialog>;
+}
+
+export function Composer({ create, busy, submit, initial }: {
+  create?: boolean; busy: boolean; submit(data: Start): Promise<boolean>; initial: Start["harness"];
+}) {
+  const { t } = useLocale();
+  const [harness, choose] = useState(initial);
+  const [retry, setRetry] = useState(false);
+  const [text, setText] = useState("");
+  const name = create ? t("タスクを開始", "Start task") : t("再実行", "Run again");
+  return <form onSubmit={async e => {
+    e.preventDefault();
+    if (!text.trim() || busy) return;
+    if (await submit({ instruction: text, harness, scenario: retry ? "retry" : "direct" })) setText("");
+  }}>
+    {create && <p>{t("固定課題の add.js を修正します。入力は依頼として保存されます。モデルには送信しません。",
+      "Run the add.js fixture. Your message is saved with the task and stays on this machine.")}</p>}
+    <div className="composer">
+      <textarea aria-label={create ? t("依頼内容", "Task instructions") : t("追加指示", "Follow-up instructions")}
+        placeholder={create ? t("どんな修正を依頼しますか？", "What should change?") : t("追加の指示を入力…", "Send a follow-up…")}
+        rows={create ? 4 : 2} dir="auto" autoFocus={create} maxLength={1000} value={text}
+        onChange={e => setText(e.target.value)}
+        onKeyDown={e => {
+          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.form?.requestSubmit();
+        }} />
+      <div className="controls">
+        <label className="choice"><Terminal /><select value={harness} aria-label={t("ハーネス", "Harness")}
+          onChange={e => choose(e.target.value as Start["harness"])}>
+          {Object.entries(harnesses).map(([key, option]) => <option value={key} key={key}>{option}</option>)}
+        </select><ChevronDown /></label>
+        <button className="retry" type="button" aria-pressed={retry} onClick={() => setRetry(!retry)}
+          title={t("一度失敗する修正を入れてから再修正します", "Try an incorrect fix before the final correction")}>
+          {retry ? <Check /> : <RotateCcw />}{t("再修正あり", "Simulate retry")}</button>
+        <div className="grow" />
+        <button className="primary send" aria-label={name} title={name + " (Ctrl/⌘ + Enter)"} disabled={busy || !text.trim()}>
+          <ArrowUp /></button>
+      </div>
+    </div>
+    {!create && <small className="hint">{t("元の SHA から固定課題を再実行します。モデル未接続です。",
+      "Replays the fixture from its base SHA. No model connected.")}</small>}
+  </form>;
+}
+
+export function Approval({ run, close, alert, enabled, approve }: {
+  run: ReviewRun; close(): void; alert: string; enabled: boolean; approve(): void;
+}) {
+  const { t, title } = useLocale();
+  const last = run.checks.at(-1);
+  if (!last || !run.headSha) return null;
+  const description = t("add.js で減算していた処理を加算に修正しました。", "Replaced subtraction with addition in add.js.");
+  const markdown = "## " + title(run) + "\n\n" + description + "\n\n"
+    + "- " + t("変更先", "Target") + "  iris-lab/add · main\n- " + t("修正 SHA", "Head SHA") + "  " + run.headSha
+    + "\n- CI  " + last.runId + " (" + last.passed + "/" + last.tests + t(" 件成功", " passed") + ")\n";
+  return <Dialog title={t("Draft PR の確認", "Review draft PR")} close={close}>
+    <div className="draft">
+      <strong dir="auto">{title(run)}</strong>
+      <p>{description}</p>
+      <code><GitBranch />iris-lab/add · main</code>
+      <code><GitCommitHorizontal />{short(run.baseSha)} → {short(run.headSha)}</code>
+      <span className="plus"><CircleCheck />{last.passed}/{last.tests} {t("件成功", "passed")} · CI {short(last.runId)}</span>
+      <details><summary>{t("SHA と CI ID をすべて表示", "Show full SHAs and CI ID")}</summary>
+        <dl><dt>{t("ベース SHA", "Base SHA")}</dt><dd>{run.baseSha}</dd>
+          <dt>{t("修正 SHA", "Head SHA")}</dt><dd>{run.headSha}</dd>
+          <dt>{t("CI 実行 ID", "CI run ID")}</dt><dd>{last.runId}</dd></dl>
+      </details>
+    </div>
+    <p>{t("承認はこの端末の検証用です。GitHub に PR は作成されません。",
+      "Approval is local to this session. No pull request will be created on GitHub.")}</p>
+    {alert && <p role="alert">{alert}</p>}
+    <footer><CopyButton label={t("下書きをコピー", "Copy draft")} value={markdown} /><div className="grow" />
+      {run.approved ? <span className="plus"><CircleCheck />{t("承認済み", "Approved")}</span> :
+        <button className="primary" disabled={!enabled} onClick={approve}><Check />{t("ローカルで承認", "Approve locally")}</button>}
+    </footer>
+  </Dialog>;
+}
