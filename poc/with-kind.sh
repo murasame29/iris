@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Keep the tested kind binary local to this invocation on WSL / Linux x86-64.
 set -euo pipefail
+# WSL shares inotify limits across the local kind nodes. Serialize probes
+# in the same checkout without changing host settings or creating lock files.
+exec 9<"$0"
+if ! flock -n 9; then
+  echo "Waiting for another Iris kind probe to finish" >&2
+  flock -w 900 9
+fi
 if command -v kind >/dev/null && [[ $(kind version) == 'kind v0.33.0 '* ]]; then
   exec "$@"
 fi

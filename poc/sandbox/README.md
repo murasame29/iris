@@ -12,7 +12,9 @@ node --test --test-isolation=none poc/sandbox/*.test.ts
 npm run poc:sandbox
 ```
 
-実機検証には Linux、Node.js 24.11.1 以上、[kind v0.33.0](https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0)、kubectl、curl、ローカルの Docker ソケットへのアクセスが必要。Linux x86_64 では対象版の kind が PATH にない場合、npm スクリプトが公式バイナリを一時ディレクトリへ取得し SHA-256 を照合する。終了時にそのバイナリを削除する。ホストから GitHub とコンテナレジストリへの通信が発生する。kind のノード作成にはホスト上の Docker 権限を使う。検証 Pod 内へソケットは渡さない。
+実機検証には Linux、flock、Node.js 24.11.1 以上、[kind v0.33.0](https://github.com/kubernetes-sigs/kind/releases/tag/v0.33.0)、kubectl、curl、ローカルの Docker ソケットへのアクセスが必要。Linux x86_64 では対象版の kind が PATH にない場合、npm スクリプトが公式バイナリを一時ディレクトリへ取得し SHA-256 を照合する。終了時にそのバイナリを削除する。ホストから GitHub とコンテナレジストリへの通信が発生する。kind のノード作成にはホスト上の Docker 権限を使う。検証 Pod 内へソケットは渡さない。
+
+同じ作業ツリーからの kind 検証は、[共通スクリプト](../with-kind.sh) が前の検証終了を最大 15 分待つ。WSL2 でクラスタを 3 つ同時に作成すると、inotify の上限に達して kube-proxy が起動できない場合があった。1 クラスタの中では 2 つの Run を並行して検証する。kube-proxy と CoreDNS の準備が整うまで Controller は導入しない。
 
 ## 検証内容
 

@@ -102,8 +102,10 @@ try {
   assert.match(version, /\bv0\.33\.0\b/);
   const manifest = controllerManifest();
   console.log({ cluster, version, release });
+  started = true; // Reclaim a partially provisioned node on startup failure too.
   exec("kind", ["create", "cluster", "--name", cluster, "--image", nodeImage, "--kubeconfig", kubeconfig, "--wait", "120s"]);
-  started = true;
+  kubectl(["-n", "kube-system", "rollout", "status", "daemonset/kube-proxy", "--timeout=60s"]);
+  kubectl(["-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=60s"]);
   console.log(kubectl(["get", "nodes", "-o", "wide"]));
   console.log(kubectl(["-n", "kube-system", "get", "ds", "kindnet", "-o", "jsonpath={.spec.template.spec.containers[*].image}"]));
   installController(kubectl, manifest);
