@@ -3,11 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 if [[ $# == 1 && $1 == test ]]; then
-  command=(node --test --test-isolation=none packages/tasks/*.test.ts apps/controller/repair.test.ts)
+  command=(node --test --test-isolation=none packages/tasks/*.test.ts apps/controller/repair.test.ts poc/web/session.test.ts)
+elif [[ $# == 1 && $1 == browser ]]; then
+  command=(node poc/web/browser.ts)
+elif [[ $# == 1 && $1 == web ]]; then
+  command=(node poc/web/server.ts)
 elif [[ $# == 3 && $1 == managed && $2 == --context && -n $3 ]]; then
   command=(node poc/e2e/managed.ts --context "$3")
 else
-  echo "Expected test or managed --context CONTEXT" >&2
+  echo "Expected web, browser, test or managed --context CONTEXT" >&2
   exit 2
 fi
 image=postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325

@@ -28,6 +28,7 @@ export const createArgs = Object.freeze([
 
 type Result = { exit: number | null; stdout: string; stderr: string };
 const containerId = /^[a-f0-9]{64}$/;
+export class CleanupError extends Error {}
 
 async function container(input: string, signal: AbortSignal): Promise<Result> {
   const home = await mkdtemp("/tmp/iris-docker-");
@@ -56,7 +57,7 @@ async function container(input: string, signal: AbortSignal): Promise<Result> {
       if (!containerId.test(found) || (id && found !== id)) break;
       id = found;
     }
-    throw Error("CI container cleanup could not be confirmed");
+    throw new CleanupError("CI container cleanup could not be confirmed");
   }
 
   try {
