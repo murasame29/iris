@@ -19,6 +19,10 @@ Kiro CLI の `auth-required` は未認証の事前検証で予想されるため
 
 Crew は新規設定で `hooks.auto_approve_tools` を直接 `config set` すると Unknown key になった。設定ファイルで空配列を読み戻せても、組み込みの承認規則や非対話実行時の拒否動作は別途確認が必要。
 
+## ACP v1 の拒否とキャンセルをオフラインで検証する
+
+`node --test --test-isolation=none poc/harness/permission.test.ts` で、合成した [権限要求](https://agentclientprotocol.com/protocol/v1/tool-calls) から返信を組み立てる。[検証用クライアント](permission.ts) は `reject_once` だけを選ぶ。拒否を記憶させずに済む選択肢がない場合と明示的に中止した場合は、[`session/cancel` 通知](https://agentclientprotocol.com/protocol/v1/prompt-turn) と全保留要求への `cancelled` 応答を返す。セッション違い、ID の重複や不正な形式は入力内容を表示せずに拒否する。実エージェントとの通信やツールの停止確認は含まない。
+
 ## 実モデルでの検証手順
 
 1. [検証用の Git bundle](../fixture/) を作り、ベース SHA を固定する。各 Run ごとに同じ SHA を新しい Sandbox へ展開し、`node --test add.test.js` の失敗を確認する。上流の資格情報は渡さず、本人のモデル認証と費用上限を設定する。
