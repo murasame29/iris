@@ -64,6 +64,21 @@ Deployment の起動前に、ServiceAccount と所属グループを指定して
 - 許可 3 件は作業用 Pod の作成、Sandbox の監視、管理用 Lease の更新。
 - 拒否 8 件は `default` と管理用名前空間での Pod 作成、`default` での Sandbox 一覧取得、作業用名前空間での Secret 取得、PVC・Service・RoleBinding の作成、NetworkPolicy の削除。
 
-Pod 作成権限があると、同じ名前空間の Secret を Pod にマウントするなどの間接的な利用ができる。作業用名前空間には実際の認証情報やほかの権限を持つ ServiceAccount を置かず、Gitea の登録用 Secret は別の名前空間に置く。Iris の利用者に Pod や Sandbox を直接作成する権限は渡さない。運用時のテンプレート強制と間接アクセスの制限は追加検証が必要。
+## Pod からの認証情報の参照を制限する
+
+[Pod の作成権限](https://kubernetes.io/docs/concepts/security/rbac-good-practices/#workload-creation) があると、直接読む権限がない Secret も Pod にマウントできる場合がある。そこで、[作成・更新時の検査](admission.ts) を RoleBinding の作成より先に設定する。Kubernetes の [ValidatingAdmissionPolicy](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/) と Binding はクラスタ単位のリソースで、どちらも対象を `iris-m0` に限定する。ポリシー評価エラーでも作成を止める。
+
+| Pod 定義 | 期待する動作 |
+| --- | --- |
+| 既定の ServiceAccount、自動マウントなし、固定の 1 コンテナと emptyDir | 許可 |
+| Secret ボリューム、投影した ServiceAccount トークン | それぞれ拒否。ボリュームは emptyDir だけを許可 |
+| ServiceAccount トークンの自動マウント | 拒否 |
+| init コンテナの追加 | 拒否。通常コンテナ 1 個に限定し、エフェメラルコンテナも禁止 |
+| Secret の envFrom 参照、個別キーの valueFrom 参照 | それぞれ拒否。環境変数はリテラルに限定 |
+| imagePullSecrets | 拒否 |
+
+2027-01-01 の kind では許可 1 件、拒否 7 件がすべて期待どおりだった。これらの定義を `kubectl create --dry-run=server` で API サーバーに送り、実際の Pod や Secret は作成しない。拒否はポリシー名と該当する理由が一致する場合だけ合格とする。サーバーへの接続失敗、権限エラー、Pod 自体の形式エラーは検証失敗になる。
+
+作業用名前空間には実際の認証情報や権限を持つ ServiceAccount を置かず、Gitea の登録用 Secret は別の名前空間に置く。Iris の利用者に Pod や Sandbox を直接作成する権限は渡さない。この検査は任意のコマンドやイメージを許可リストに限定するものではなく、引数や環境変数に直接埋め込んだ文字列の機密性も判定しない。
 
 kind の標準ランタイム上の検証は、CRD のライフサイクルと通信・マウント設定に限る。gVisor や Kata によるカーネル分離、他ノードからの到達性、全プロトコルの遮断、データの物理消去は未検証。要件を満たさない場合は同じ検査を Job で実行して比較する。

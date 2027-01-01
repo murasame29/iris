@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { installAdmission } from "./admission.ts";
 import { checkAccess, controller, roles, system } from "./access.ts";
 import { namespace, release, releaseSha256 } from "./resources.ts";
 
@@ -32,13 +33,14 @@ export function scopedManifest(manifest: string) {
   };
 }
 
-export function installController(kubectl: (args: string[], input?: string) => string, manifest: string) {
+export function installController(kubectl: (args: string[], input?: string, captureError?: boolean) => string, manifest: string) {
   const { base, deployment } = scopedManifest(manifest);
   kubectl(["apply", "--server-side", "-f", "-"], base);
   kubectl(["wait", "crd/sandboxes.agents.x-k8s.io", "--for=condition=Established", "--timeout=60s"]);
   kubectl(["create", "-f", "-"], JSON.stringify({ apiVersion: "v1", kind: "Namespace", metadata: {
     name: namespace, labels: { "pod-security.kubernetes.io/enforce": "restricted" },
   } }));
+  installAdmission(kubectl);
   kubectl(["create", "-f", "-"], JSON.stringify({ apiVersion: "v1", kind: "List", items: roles() }));
   checkAccess(kubectl);
   kubectl(["apply", "--server-side", "-f", "-"], deployment);

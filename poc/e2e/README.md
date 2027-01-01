@@ -40,12 +40,15 @@ WSL2 で [Gitea の実機検証](../gitea/) と同じ構成と [Agent Sandbox v1
 
 | 条件 | Task ID / Iris Run ID | 内部コミットと CI | 終了時の確認 |
 | --- | --- | --- | --- |
+| Kiro CLI・権限縮小後 | `eb454050-85ba-498b-9995-58d9d74d38a5` / `4fd69202-6104-433a-96c9-da19749e4a12` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。依頼 1 件、修正案の取得と照合に 6,835 ms。[権限の確認 11 件と Pod 作成条件の確認 8 件](../sandbox/#controller-に付与する権限) がすべて想定どおり。差分復元も成功 |
 | Kiro CLI | `ce5e78c1-b0a9-4fca-a2b9-1d417317375c` / `094e9b03-bef9-486d-a27b-3488d8157abc` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。依頼 1 件、修正案の取得と照合に 5,676 ms。Sandbox で適用し、差分を復元 |
 | 固定処理 | `89e08be3-5aa1-41fd-ab7e-799473d73045` / `0cec5374-131d-4e31-b0a7-0dfa8804b6a6` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。新しい clone の差分を照合して返却 |
 | キャンセル | `47640274-bf1b-4ac6-a1f5-3bb3c099c981` / `0dd2fc24-4801-41b6-922e-868f3a2b8ce1` | 1 で 0/2 成功。Sandbox の起動後に停止 | `cancelled`。編集・修正コミット・次の CI・成果物なし |
 | 上限 | `56865f34-0e62-4b8d-9c6e-94deab43358b` / `9d096627-1c54-4e90-850c-d618c8e8ab81` | 1 → 2 で `486e812` → 3 で `0f9ba8d`。各 0/2 成功 | `failed`。再修正 1 回で停止、成果物なし |
 
-Kiro の実測は Kiro CLI 2.37.0、v2 エンジン、ACP v1 を使用した。本人権限は全行とも疑似 A・B。Kiro の行では Runner 2 台とも、初回から Gitea への接続成功と対照先のタイムアウトを確認した。
+Kiro の実測は Kiro CLI 2.37.0、v2 エンジン、ACP v1 を使用した。本人権限は全行とも疑似 A・B。Kiro の 2 実行では Runner 4 台すべてで、初回から Gitea への接続成功と対照先のタイムアウトを確認した。
+
+再修正の上限は Controller の権限縮小後にも再検証した。Task `1a0b87c8-485e-4881-bddc-273149be79b9`、Run `984a45ed-bfd7-4c88-b9df-577ae0feea1b` でも CI 3 回目で停止し、成果物を返さなかった。
 
 初期 SHA は各実行で `327dc493dfbc7e2c3edfd4de12bfa63efc96a20f`。成功時の修正 SHA は `e2f33ebf37b6474b9357ab08a5a702daf7c2dfbd`。再送したイベントはすべて `ignored` となった。CI ごとに別の Runner を作成し、終了後に削除した。編集用 Pod・Sandbox・PVC が残っていないことを確認してから各クラスタを削除した。
 

@@ -32,9 +32,9 @@ export async function edit(cluster: string, mode: string) {
   assert.ok(["fix", "fail-1", "fail-2", "cancel"].includes(mode));
   const config = join(process.env.HOME!, "kubeconfig");
   assert.equal(process.env.KUBECONFIG, config);
-  const kubectl = (args: string[], input?: string) => execFileSync("kubectl",
+  const kubectl = (args: string[], input?: string, captureError = false) => execFileSync("kubectl",
     ["--kubeconfig", config, "--context", "kind-" + cluster, ...args],
-    { encoding: "utf8", input, stdio: ["pipe", "pipe", "inherit"], timeout: 180_000 });
+    { encoding: "utf8", input, stdio: ["pipe", "pipe", captureError ? "pipe" : "inherit"], timeout: 180_000 });
   const k = (...args: string[]) => kubectl(["-n", namespace, ...args]).trim();
   assert.match(kubectl(["config", "view", "--minify", "-o", "jsonpath={.clusters[0].cluster.server}"]),
     /^https:\/\/127\.0\.0\.1:\d+$/);

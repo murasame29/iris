@@ -15,12 +15,12 @@ const kubeconfig = join(dir, "config");
 const env = { ...process.env, KUBECONFIG: kubeconfig, KIND_EXPERIMENTAL_PROVIDER: "docker",
   DOCKER_HOST: "unix:///var/run/docker.sock", DOCKER_CONTEXT: "" };
 
-function exec(cmd: string, args: string[], input?: string) {
-  return execFileSync(cmd, args, { env, input, encoding: "utf8", timeout: 300_000, stdio: ["pipe", "pipe", "inherit"] });
+function exec(cmd: string, args: string[], input?: string, captureError = false) {
+  return execFileSync(cmd, args, { env, input, encoding: "utf8", timeout: 300_000, stdio: ["pipe", "pipe", captureError ? "pipe" : "inherit"] });
 }
 
-function kubectl(args: string[], input?: string) {
-  return exec("kubectl", ["--kubeconfig", kubeconfig, "--context", "kind-" + cluster, ...args], input).trim();
+function kubectl(args: string[], input?: string, captureError = false) {
+  return exec("kubectl", ["--kubeconfig", kubeconfig, "--context", "kind-" + cluster, ...args], input, captureError).trim();
 }
 
 const k = (...args: string[]) => kubectl(["-n", namespace, ...args]);
