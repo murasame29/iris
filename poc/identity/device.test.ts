@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import timers from "node:timers/promises";
-import { deviceRead } from "./device.ts";
+import { deviceOwner, deviceRead } from "./device.ts";
 import { fixture, fixtureSha } from "./github.ts";
 
 const repo = "iris/private";
@@ -78,17 +78,46 @@ test("A and B confirm separately, observe GitHub polling delays and read only th
   assert.equal(replies.length, 0);
 });
 
+test("the owner confirms a single read-only installation check and receives only the in-memory access token", async t => {
+  const { replies, calls, answers, terminal } = offline(t);
+  const logs = (["log", "warn", "error"] as const).map(method => t.mock.method(console, method, () => {}));
+  answers.splice(0, 2, "OWNER");
+  replies.push(challenge, { ...access, access_token: "ghu_dummy_owner" });
+  const owner = await deviceOwner(repo, clientId);
+  assert.ok(owner === "ghu_dummy_owner");
+  assert.match(terminal(), /ご自身が所有する検証用組織の GitHub App[^]*選択先と固定ファイルを読み取り専用[^]*OWNER を入力[^]*AAAA-1111/);
+  assert.doesNotMatch(terminal(), /[AB] を入力/);
+  assert.deepEqual(calls.map(c => c.url), [login + "/code", token]);
+  assert.ok(calls.every(c => c.method === "POST" && c.authorization === null));
+  assert.equal(new URLSearchParams(calls[0].body).get("scope"), "offline_access");
+  assert.ok(logs.every(log => log.mock.callCount() === 0));
+});
+
+test("operator confirmations are not interchangeable and owner access cannot fall back to a refresh token", async t => {
+  const { replies, calls, answers } = offline(t);
+  answers.splice(0, 2, "A", "B", "owner", "OWNER", "OWNER");
+  for (let i = 0; i < 3; i++) await assert.rejects(deviceOwner(repo, clientId), /中止/);
+  await assert.rejects(deviceRead(repo, clientId), /中止/);
+  assert.equal(calls.length, 0);
+  replies.push(challenge, { ...access, access_token: undefined });
+  await assert.rejects(deviceOwner(repo, clientId), /認証に失敗/);
+  assert.equal(calls.length, 2);
+});
+
 test("malformed inputs and either redirected terminal stop before all prompts and requests", async t => {
   const { input, output, terminal, calls } = offline(t);
   for (const name of ["../private", "iris/-", "iris/private?token=x", "a//private", "a-/test", "iris/\nsecret"]) {
     await assert.rejects(deviceRead(name, clientId), /Client ID/);
+    await assert.rejects(deviceOwner(name, clientId), /Client ID/);
   }
   for (const id of ["", "42", "ghu_private", clientId + "\n", "https://example.invalid"]) {
     await assert.rejects(deviceRead(repo, id), /Client ID/);
+    await assert.rejects(deviceOwner(repo, id), /Client ID/);
   }
   for (const stream of [input, output]) {
     stream.isTTY = false;
     await assert.rejects(deviceRead(repo, "Iv1.ab1112223334445c"), /対話端末/);
+    await assert.rejects(deviceOwner(repo, "Iv1.ab1112223334445c"), /対話端末/);
     stream.isTTY = true;
   }
   assert.equal(terminal(), "");

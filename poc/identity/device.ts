@@ -6,6 +6,7 @@ const verify = "https://github.com/login/device";
 const exchange = "https://github.com/login/oauth/access_token";
 const expired = "GitHub の認証コードが期限切れです。";
 const invalid = "GitHub App のデバイス認証に失敗しました。";
+type Operator = Actor | "OWNER";
 
 async function post(url: string, form: Record<string, string>, signal: AbortSignal) {
   try {
@@ -24,7 +25,7 @@ async function post(url: string, form: Record<string, string>, signal: AbortSign
   }
 }
 
-async function authorize(actor: Actor, client_id: string, signal: AbortSignal) {
+async function authorize(actor: Operator, client_id: string, signal: AbortSignal): Promise<string> {
   const start = performance.now();
   const code = await post(verify + "/code", { client_id, scope: "offline_access" }, signal);
   if ("error" in code || code.verification_uri !== verify
@@ -35,7 +36,8 @@ async function authorize(actor: Actor, client_id: string, signal: AbortSignal) {
   const deadline = start + code.expires_in * 1000;
   let seconds = code.interval;
   if (signal.aborted || performance.now() >= deadline) throw Error(expired);
-  process.stderr.write(actor + " の検証アカウントで " + verify + " に " + code.user_code
+  const account = actor === "OWNER" ? "組織所有者ご本人のアカウント" : actor + " の検証アカウント";
+  process.stderr.write(account + "で " + verify + " に " + code.user_code
     + " を入力し、対象の App と権限を確認してください。コードは共有しないでください。\n");
 
   while (performance.now() + seconds * 1000 < deadline) {
@@ -62,12 +64,12 @@ async function authorize(actor: Actor, client_id: string, signal: AbortSignal) {
     }
     if (result.token_type !== "bearer" || result.scope !== "" || result.expires_in !== 28800
         || typeof result.access_token !== "string" || !/^ghu_[a-zA-Z0-9_]+$/.test(result.access_token)) throw Error(invalid);
-    return { id: "", token: result.access_token as string };
+    return result.access_token;
   }
   throw Error(expired);
 }
 
-export async function deviceRead(repo: string, clientId: string): Promise<Read> {
+async function login(repo: string, clientId: string, actor: Operator): Promise<string> {
   if (typeof repo !== "string" || !/^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}\/[a-z\d_][a-z\d._-]{0,99}$/i.test(repo)
       || typeof clientId !== "string" || !/^Iv(?:1\.[a-fA-F0-9]{16}|[a-zA-Z0-9]{18})$/.test(clientId)) {
     throw Error("検証用リポジトリと GitHub App の Client ID を確認してください。");
@@ -76,19 +78,27 @@ export async function deviceRead(repo: string, clientId: string): Promise<Read> 
   const terminal = createInterface({ input: process.stdin, output: process.stderr, terminal: false });
   const session = new AbortController();
   terminal.once("close", () => session.abort());
-  async function login(actor: Actor) {
-    const role = actor === "A" ? "読み取り専用" : "アクセス権なし、A と別の利用者";
-    const answer = await terminal.question(repo + " の検証用 App " + clientId + " を使います。\n"
-      + "本人が許可された検証アカウント " + actor + "（" + role + "）で認証を始める場合のみ "
-      + actor + " を入力してください > ", { signal: session.signal });
-    if (answer !== actor) throw Error("デバイス認証を中止しました。");
-    return authorize(actor, clientId, session.signal);
-  }
   try {
-    const A = await login("A");
-    const B = await login("B");
-    return github({ repo, ref: fixtureSha, users: { A, B } });
+    const purpose = actor === "OWNER"
+      ? "ご自身が所有する検証用組織の GitHub App であることを確認してください。\n"
+        + "選択先と固定ファイルを読み取り専用で確認し、ローカル CI を実行する場合のみ "
+      : "本人が許可された検証アカウント " + actor + "（"
+        + (actor === "A" ? "読み取り専用" : "アクセス権なし、A と別の利用者") + "）で認証を始める場合のみ ";
+    const answer = await terminal.question(repo + " の検証用 App " + clientId + " を使います。\n"
+      + purpose + actor + " を入力してください > ", { signal: session.signal });
+    if (answer !== actor) throw Error("デバイス認証を中止しました。");
+    return await authorize(actor, clientId, session.signal);
   } finally {
     terminal.close();
   }
+}
+
+export async function deviceRead(repo: string, clientId: string): Promise<Read> {
+  const A = { id: "", token: await login(repo, clientId, "A") };
+  const B = { id: "", token: await login(repo, clientId, "B") };
+  return github({ repo, ref: fixtureSha, users: { A, B } });
+}
+
+export async function deviceOwner(repo: string, clientId: string): Promise<string> {
+  return login(repo, clientId, "OWNER");
 }

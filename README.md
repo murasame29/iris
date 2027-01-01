@@ -18,6 +18,8 @@ npm run poc:ci
 
 依存の取得後は上記の検証をオフラインで実行できる。[検証用リポジトリ](poc/fixture/) は毎回同じ SHA から開始する。本人権限の検証はダミーの A と B を使用する。内部 Git の検証では [加算関数](fixtures/add/add.js) の意図的な誤りで 2 件失敗し、修正後に 2 件成功する。検証ごとに一時リポジトリを作成し、終了時に削除する。
 
+[GitHub App の設定確認](poc/identity/#組織のオーナー-1-人で確認する) は、オーナー 1 人で `npm run poc:github:check -- OWNER/REPO APP_SLUG` を実行する。続けて `npm run poc:github:owner -- OWNER/REPO APP_SLUG` を実行すると、本人認可後に非公開のサンプルを読み、ローカル CI を通して差分を復元する。2 人での失効検証は別途行う。
+
 ## 検証の進み具合
 
 | Issue | 確認できた範囲 | 残っている確認 |

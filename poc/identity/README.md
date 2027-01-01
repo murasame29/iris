@@ -22,6 +22,24 @@ node --test --test-isolation=none poc/identity/*.test.ts
 
 HTTP モックで権限変更から 2 秒後にリポジトリが 404 になるよう仮想時計を進めると、配信終了・差分拒否・ログ拒否はすべて 2,000 ms だった。実際の GitHub への反映時間は未測定。配信はイベント単位の非同期イテレーターで、常時接続した SSE の切断は未検証。
 
+## 組織のオーナー 1 人で確認する
+
+検証用の非公開リポジトリと、それを所有する組織に登録した GitHub App を使用する。オーナー自身が選択した 1 リポジトリから、App の読み取り権限で固定ファイルを取得できるかを調べる。**2 人の権限差と失効時間はこのコマンドでは測れない。** 組織のメンバーや基本権限を変更する必要はない。
+
+1. 下の手順で [bundle](../fixture/) の main を配置する。App は Contents と Metadata の読み取りだけにし、Device Flow を有効にする。インストール時に Only select repositories で検証先の 1 件だけを選ぶ。権限を後から変更した場合はインストール先でも承認し、選択範囲を再確認する。
+2. GitHub CLI で github.com の組織オーナーとしてログインした WSL で、下記の OWNER/REPO と APP_SLUG を自分の検証先に置き換える。APP_SLUG は GitHub App の URL 末尾の名前。初回は [通し検証の環境](../e2e/) と Node.js 24.11.1 以上も用意する。
+
+   ```sh
+   npm run poc:github:check -- OWNER/REPO APP_SLUG
+   npm run poc:github:owner -- OWNER/REPO APP_SLUG
+   ```
+
+3. 1 行目は [管理設定の確認](registration.ts) だけを行う。GitHub CLI で組織オーナー、リポジトリの非公開設定、App の所有組織、権限、インストールの状態を照合する。選択先の一覧とデバイス認証はまだ未確認。
+4. 2 行目は管理設定を再確認してから、本人の対話端末で `OWNER` の入力を待つ。自分で開始した検証であることを確かめ、表示されるコードを本人が [GitHub のデバイス画面](https://github.com/login/device) に入力する。アカウント、App、読み取り権限を確認して認可する。コードやトークンを共有しない。
+5. [管理者の確認処理](owner.ts) は App の User Access Token で毎回、本人 ID、インストール、アクセス可能なリポジトリ 1 件、固定 SHA の `add.js` を照合する。GitHub CLI はファイル取得には使わない。一度でも照合に失敗すれば以降のアクセスを拒否する。成功時は固定処理でローカル Gitea CI を実行し、Sandbox を削除して差分を復元する。モデル呼び出しと GitHub への push は行わない。最終出力は `ownerCheck: passed`、`twoIdentities: not tested`、`revocation: not tested` となる。
+
+App のトークンは管理プロセス内だけで使う。検証後は [GitHub の認可済み App 一覧](https://github.com/settings/apps/authorizations) から検証用の認可を取り消せる。
+
 ## ブラウザで認可して一度に測る
 
 GitHub の権限変更を伴う手順。**実アカウントでは未検証**。本人が操作できる検証専用の組織、2 つの検証アカウント、[通し検証のローカル環境](../e2e/) を用意する。普段の開発用リポジトリや本番用 App では試さない。
@@ -36,7 +54,7 @@ GitHub の権限変更を伴う手順。**実アカウントでは未検証**。
    ```
 
 2. 検証用の [GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) を登録する。Webhook は無効、Device Flow は有効、Repository permissions は Contents と Metadata の読み取りのみ。インストール時に対象をこの 1 リポジトリに限定する。使用するのは **Client ID**。App ID、クライアントシークレット、秘密鍵は不要。
-3. A は管理者以外の Read ロールだけ、B はリポジトリへのアクセスなしとする。本人の WSL 対話端末で次を実行する。CLIENT_ID は登録した App の値に置き換える。
+3. A は管理者以外の Read ロールだけ、B はリポジトリへのアクセスなしとする。[非公開 App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private) は所有組織のメンバーだけが認可できる。この場合は A・B とも一般メンバーにし、A だけに直接 Read を付与する。[組織のオーナー](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization) は全リポジトリに管理者権限があるため、A・B を兼ねられない。本人の WSL 対話端末で次を実行する。CLIENT_ID は登録した App の値に置き換える。
 
    ```sh
    npm run poc:github -- OWNER/REPO CLIENT_ID

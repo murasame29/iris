@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import type { Report } from "../ci/verify.ts";
-import { fixture, fixtureSha, githubFromEnv, type Read } from "../identity/github.ts";
+import { fixture, fixtureSha, githubFromEnv, type Read, type ReadResult } from "../identity/github.ts";
 import { localInference, prompt } from "../harness/codex-local.ts";
 import { runWithSource } from "../harness/crew-local.ts";
 import { probeKiro, type KiroResult } from "../harness/kiro.ts";
@@ -42,7 +42,7 @@ export function parseJob(line: string): Job {
   return job;
 }
 
-export function controller(scenario: Scenario, read: Read, repair?: () => Promise<KiroResult>, codex = false) {
+export function controller(scenario: Scenario, read: (actor: "A") => Promise<ReadResult>, repair?: () => Promise<KiroResult>, codex = false) {
   assert.ok(!(repair && codex) && (!(repair || codex) || scenario === "success"), "A model cannot be used for retry or cancellation tests");
   const taskId = randomUUID();
   const runId = randomUUID();
@@ -171,7 +171,6 @@ export function controller(scenario: Scenario, read: Read, repair?: () => Promis
 }
 
 export async function runProbe(scenario: Scenario, harness: Harness, live?: Read, sourceSha = fixtureSha) {
-  const codex = harness === "codex-acp";
   assert.ok((scenario === "success" || harness === "fixed") && !(live && scenario === "revoke"));
   let revoked = false;
   const read: Read = live ?? (async actor => actor === "A" && !revoked
@@ -181,6 +180,21 @@ export async function runProbe(scenario: Scenario, harness: Harness, live?: Read
   const other = await read("B");
   assert.ok(!other.ok && other.reason === "no_access", "B must not have access");
   console.log({ identity: live ? "GitHub App" : "simulated", harness, scenario, sourceSha });
+  return controlled(scenario, harness, read, source.file, () => { revoked = true; });
+}
+
+// This single-account diagnostic has no second user and cannot select a model.
+// It never creates a simulated B or satisfies the two-identity revocation test.
+export async function runOwnerProbe(read: () => Promise<ReadResult>) {
+  const source = await read();
+  assert.ok(source.ok && source.file === fixture, "Owner's App could not verify the private fixture");
+  console.log({ identity: "GitHub App owner", otherIdentity: "not tested", harness: "fixed", sourceSha: fixtureSha });
+  return controlled("success", "fixed", read, source.file);
+}
+
+async function controlled(scenario: Scenario, harness: Harness, read: (actor: "A") => Promise<ReadResult>,
+  file: string, revoke?: () => void) {
+  const codex = harness === "codex-acp";
   const state = controller(scenario, read, harness === "crew-local" ? async () => {
     const started = Date.now();
     const answer = await localInference(prompt);
@@ -205,7 +219,7 @@ export async function runProbe(scenario: Scenario, harness: Harness, live?: Read
     const feed = createInterface({ input: child.stdio[3] as Readable });
     child.stdin!.on("error", () => {}); // The exit status below is authoritative on a broken pipe.
     try {
-      child.stdin!.write(Buffer.from(source.file).toString("base64") + "\n");
+      child.stdin!.write(Buffer.from(file).toString("base64") + "\n");
       let restoring = false, pushPending = true, pushes = 0;
       for await (const line of feed) {
         if (restoring) {
@@ -214,7 +228,7 @@ export async function runProbe(scenario: Scenario, harness: Harness, live?: Read
         }
         if (line === "before-push") {
           assert.ok(pushPending);
-          if (scenario === "revoke" && pushes === 1) revoked = true;
+          if (scenario === "revoke" && pushes === 1) revoke!();
           const permission = await state.beforePush();
           child.stdin!.write(permission + "\n");
           pushPending = false;

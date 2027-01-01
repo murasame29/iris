@@ -11,6 +11,8 @@
     "check": "npm run typecheck && npm test",
     "poc:fixture": "node poc/fixture/export.ts",
     "poc:identity": "node poc/identity/run.ts",
+    "poc:github:check": "node poc/identity/owner.ts --check",
+    "poc:github:owner": "bash poc/with-kind.sh node poc/identity/owner.ts --ci",
     "poc:github": "bash poc/with-kind.sh node poc/identity/guided.ts",
     "poc:sandbox": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind",
     "poc:gvisor": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind --gvisor",
