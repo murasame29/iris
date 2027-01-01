@@ -91,3 +91,57 @@ printf '%s\\n' '${JSON.stringify({ sha, patch: expectedPatch })}' >&3
     }
   }
 });
+
+test("the gh owner path isolates CLI credentials and checks access again just before push", t => {
+  const dir = mkdtempSync(join(tmpdir(), "iris-owner-transport-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const user = { id: 1, login: "owner", type: "User" };
+  const org = { id: 2, login: "iris", type: "Organization" };
+  const repo = { id: 3, full_name: "iris/fixture", owner: org, private: true, visibility: "private",
+    permissions: { admin: true } };
+  const item = { type: "file", name: "add.js", path: "add.js", sha: "29b385181d203ecb3e293909118bd66d5321dad4",
+    size: Buffer.byteLength(fixture), encoding: "base64", content: Buffer.from(fixture).toString("base64") };
+  writeFileSync(join(dir, "gh"), `#!/bin/bash
+set -eu
+[[ "$GH_TOKEN" = dummy-secret && "$1" = api && "$5" = GET ]]
+shift 9
+case "$1" in
+  /user) echo '${JSON.stringify(user)}' ;;
+  /user/memberships/orgs/iris) echo '${JSON.stringify({ state: "active", role: "admin", user, organization: org })}' ;;
+  /repos/iris/fixture)
+    if [[ -f "$PATH/denied" ]]; then echo 'dummy-secret' >&2; exit 1; fi
+    echo '${JSON.stringify(repo)}' ;;
+  /repos/iris/fixture/contents/add.js?ref=*) echo '${JSON.stringify(item)}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+  const job = { sha: "1".repeat(40), runId: "1", jobId: "1", conclusion: "failure", tests: 2, passed: 0 };
+  writeFileSync(join(dir, "bash"), `#!/bin/bash
+set -eu
+[[ "$2" == --controlled && "$HOME" != "$PATH" ]]
+[[ ! -v GH_TOKEN && ! -v GH_CONFIG_DIR && ! -v GITHUB_TOKEN && ! -v KUBECONFIG && ! -v IRIS_TOKEN_A ]]
+expect() { read -r -t 4 line && [[ "$line" == "$1" ]]; }
+expect '${Buffer.from(fixture).toString("base64")}'
+echo before-push >&3
+expect push
+echo '${JSON.stringify(job)}' >&3
+expect fix
+echo sandbox-ready >&3
+expect proceed
+echo edit-complete >&3
+expect publish
+: > "$PATH/denied"
+echo before-push >&3
+expect stop
+: > "$PATH/confirmed"
+`, { mode: 0o700 });
+  const result = spawnSync(process.execPath, [join(import.meta.dirname, "../identity/cli.ts"), "--kind", "iris/fixture"], {
+    env: { HOME: dir, PATH: dir, TMPDIR: dir, GH_TOKEN: "dummy-secret", GH_CONFIG_DIR: "dummy-secret",
+      GITHUB_TOKEN: "dummy-secret", KUBECONFIG: "dummy-secret", IRIS_TOKEN_A: "ghu_dummy" },
+    encoding: "utf8", timeout: 15_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stdout + result.stderr, /dummy-secret|ghu_dummy|diff --git|cliOwnerCheck/);
+  assert.deepEqual(readdirSync(dir).sort(), ["bash", "confirmed", "denied", "gh"]);
+});

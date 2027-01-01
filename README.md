@@ -18,13 +18,15 @@ npm run poc:ci
 
 依存の取得後は上記の検証をオフラインで実行できる。[検証用リポジトリ](poc/fixture/) は毎回同じ SHA から開始する。本人権限の検証はダミーの A と B を使用する。内部 Git の検証では [加算関数](fixtures/add/add.js) の意図的な誤りで 2 件失敗し、修正後に 2 件成功する。検証ごとに一時リポジトリを作成し、終了時に削除する。
 
+[GitHub CLI を使う通し検証](poc/identity/#github-cli-で固定ファイルを読み取る) は、検証用組織のオーナーとしてログインした WSL で `npm run poc:github:cli -- OWNER/REPO` を実行する。対象は固定の非公開サンプルだけで、GitHub への書き込みやモデル呼び出しは行わない。
+
 [GitHub App の設定確認](poc/identity/#組織のオーナー-1-人で確認する) は、オーナー 1 人で `npm run poc:github:check -- OWNER/REPO APP_SLUG` を実行する。続けて `npm run poc:github:owner -- OWNER/REPO APP_SLUG` を実行すると、本人認可後に非公開のサンプルを読み、ローカル CI を通して差分を復元する。2 人での失効検証は別途行う。
 
 ## 検証の進み具合
 
 | Issue | 確認できた範囲 | 残っている確認 |
 | --- | --- | --- |
-| [#2 本人権限](poc/identity/) | 所有者の照合、失効時の配信停止と差分破棄。[ブラウザ認可から失効測定までの手順](poc/identity/#ブラウザで認可して一度に測る) をオフラインで試験 | 検証専用の GitHub App と 2 人の本人認可で失効の反映時間を測る |
+| [#2 本人権限](poc/identity/) | 組織オーナーの GitHub CLI で非公開サンプルを取得。失効時の配信停止と差分破棄は模擬応答で確認。[ブラウザ認可から失効測定までの手順](poc/identity/#ブラウザで認可して一度に測る) をオフラインで試験 | 検証専用の GitHub App と 2 人の本人認可で失効の反映時間を測る |
 | [#3 Agent Sandbox](poc/sandbox/) | [起動前の通信制御](poc/network/)、2 Run の分離と回収、Controller の権限と Pod 定義の制限。[gVisor の実機試験](poc/sandbox/#gvisor-の検証) ではループバックだけを許可 | サポート対象のランタイムと運用環境の CNI で検証 |
 | [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) の失敗・成功・スキップ、ジョブ権限、成果物の権限剥奪と削除を確認。署名付き URL は削除まで再利用できた | [互換性比較](poc/gitea/compatibility.md) の GitHub 側の実測、期限切れと物理削除 |
 | [#5 ハーネス](poc/harness/) | [Pod 内の Codex ACP](poc/harness/codex-local.md)、[Kiro CLI の実モデルと MCP](poc/harness/kiro-pod.md)、[Kiro Crew の再試行と再開](poc/harness/crew-exec.md) | Crew 標準の実モデル接続、許可外操作と期限切れの比較 |

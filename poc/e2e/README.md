@@ -55,6 +55,8 @@ WSL2 で [Gitea の実機検証](../gitea/) と同じ構成と [Agent Sandbox v1
 
 | 条件 | Task ID / Iris Run ID | 内部コミットと CI | 終了時の確認 |
 | --- | --- | --- | --- |
+| GitHub CLI・取得後も本人 ID を照合 | `9c9aed60-25a4-4d4c-88d5-875a2328cdcf` / `5f312a95-c9e4-4fcc-a302-d87fb34317d2` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。毎回ファイル取得前後の本人 ID が一致。復元した差分も一致 |
+| GitHub CLI・組織オーナー | `2c332a76-187f-4a4c-b58a-6f86cef39ffd` / `1d58608c-48ca-40d2-a697-b8a0a32ebaa0` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。非公開リポジトリから固定ファイルを読み、固定処理で修正して差分を復元。上流の変更なし |
 | Kiro CLI・push 直前の再認可 | `46269b5b-1c9c-43f2-aa1f-8418bcb18caa` / `f44ea371-583f-4c8b-9ac1-ef3e6ed76af2` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。残枠確認と修正案の照合に 14,171 ms。依頼 1 件。再認可と差分復元に成功 |
 | Kiro Crew・TaskRunner とローカル推論 | `35c54279-3723-4cd7-a4fb-7adbd87ea9d5` / `b61a2e05-8ab8-4b35-b71a-a5ccfc0598cb` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。推論 1 件、96 トークン、TaskRunner の確認を含め 14,368 ms。合成セッションを使用。差分を復元 |
 | Codex ACP・ローカル推論 | `b5054917-20df-4135-b729-8f7fdb56dd83` / `4eee12aa-6781-4782-8b05-495a1fca5c16` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。推論 1 件、96 トークン、ACP 起動から外部再検証まで 3,701 ms。追加要求 1 件を拒否し、差分を復元 |
@@ -66,13 +68,19 @@ WSL2 で [Gitea の実機検証](../gitea/) と同じ構成と [Agent Sandbox v1
 | キャンセル | `47640274-bf1b-4ac6-a1f5-3bb3c099c981` / `0dd2fc24-4801-41b6-922e-868f3a2b8ce1` | 1 で 0/2 成功。Sandbox の起動後に停止 | `cancelled`。編集・修正コミット・次の CI・成果物なし |
 | 上限 | `56865f34-0e62-4b8d-9c6e-94deab43358b` / `9d096627-1c54-4e90-850c-d618c8e8ab81` | 1 → 2 で `486e812` → 3 で `0f9ba8d`。各 0/2 成功 | `failed`。再修正 1 回で停止、成果物なし |
 
-Kiro の実測は Kiro CLI 2.37.0、v2 エンジン、ACP v1 を使用した。本人権限は全行とも疑似 A・B。初期の Kiro の 3 実行では Runner 6 台すべてで、初回から Gitea への接続成功と対照先のタイムアウトを確認した。
+Kiro の実測は Kiro CLI 2.37.0、v2 エンジン、ACP v1 を使用した。GitHub CLI の行は実際の組織オーナー 1 人で実行し、ほかの行は疑似 A・B を使った。初期の Kiro の 3 実行では Runner 6 台すべてで、初回から Gitea への接続成功と対照先のタイムアウトを確認した。
 
 再修正の上限は Controller の権限縮小後にも再検証した。Task `1a0b87c8-485e-4881-bddc-273149be79b9`、Run `984a45ed-bfd7-4c88-b9df-577ae0feea1b` でも CI 3 回目で停止し、成果物を返さなかった。
 
 初期 SHA は各実行で `327dc493dfbc7e2c3edfd4de12bfa63efc96a20f`。成功時の修正 SHA は `e2f33ebf37b6474b9357ab08a5a702daf7c2dfbd`。再送したイベントはすべて `ignored` となった。CI ごとに別の Runner を作成し、終了後に削除した。編集用 Pod・Sandbox・PVC が残っていないことを確認してから各クラスタを削除した。
 
 [オフラインテスト](transport.test.ts) では GitHub API とクラスタ側のスクリプトを置き換え、同じ `--github` の起動経路で管理側と子プロセスの通信を検査した。A・B のトークンやホストの kubeconfig を引き継がず、復元後の権限確認で閲覧不可になった場合は差分を出力しなかった。実際の GitHub App による失効検証は残っている。
+
+## GitHub CLI を使う場合
+
+[組織オーナーの確認手順](../identity/#github-cli-で固定ファイルを読み取る) に従い、`npm run poc:github:cli -- OWNER/REPO` を実行する。管理者本人の権限と固定ファイルを毎回確認する。編集は固定処理だけで、B の認可試験は行わない。App と CLI は別のコマンドで起動し、一方の失敗時はその場で終了する。
+
+[オフラインテスト](transport.test.ts) で、ワーカーに GitHub CLI のトークンや設定ディレクトリを渡さず、内部 Git への修正の push 直前に読み取り権限を確認できない場合は処理を止めることを確認した。
 
 ## GitHub App を使う場合
 

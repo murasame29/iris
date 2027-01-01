@@ -185,10 +185,10 @@ export async function runProbe(scenario: Scenario, harness: Harness, live?: Read
 
 // This single-account diagnostic has no second user and cannot select a model.
 // It never creates a simulated B or satisfies the two-identity revocation test.
-export async function runOwnerProbe(read: () => Promise<ReadResult>) {
+export async function runOwnerProbe(read: () => Promise<ReadResult>, identity: "GitHub App owner" | "GitHub CLI owner" = "GitHub App owner") {
   const source = await read();
-  assert.ok(source.ok && source.file === fixture, "Owner's App could not verify the private fixture");
-  console.log({ identity: "GitHub App owner", otherIdentity: "not tested", harness: "fixed", sourceSha: fixtureSha });
+  assert.ok(source.ok && source.file === fixture, "Owner could not verify the private fixture");
+  console.log({ identity, otherIdentity: "not tested", harness: "fixed", sourceSha: fixtureSha });
   return controlled("success", "fixed", read, source.file);
 }
 
