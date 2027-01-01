@@ -28,12 +28,12 @@ npm run poc:ci
 
 | Issue | 確認できた範囲 | 残っている確認 |
 | --- | --- | --- |
-| [#2 本人権限](poc/identity/) | 一般メンバーの App 認可で取得。[Read 解除後約 680 ms で配信停止](poc/identity/#一般メンバーの実測)。[組織から外れた本人の閲覧拒否](poc/identity/#組織から外れた本人の閲覧拒否) と [待機中の SSE 接続終了](poc/identity/#接続中のログ配信を止める)・再接続拒否を確認 | 初めから閲覧できない別人 B の実アカウントで検証 |
+| [#2 本人権限](poc/identity/) | 一般メンバーの App 認可で取得。[Read 解除後約 680 ms で配信停止](poc/identity/#一般メンバーの実測)。[組織から外れた本人の閲覧拒否](poc/identity/#組織から外れた本人の閲覧拒否) と [待機中の SSE 接続終了](poc/identity/#接続中のログ配信を止める)・再接続拒否を確認 | 別人 B の実測は M4 で複数ユーザーを有効にする前に実施 |
 | [#3 Agent Sandbox](poc/sandbox/) | [起動前の通信制御](poc/network/)、2 Run の分離と回収、Controller の権限と Pod 定義の制限。[gVisor の実機試験](poc/sandbox/#gvisor-の検証) ではループバックだけを許可。[運用候補の Cilium](poc/network/#運用候補の-cilium-での検証) と [Job の回収](poc/network/#job-の終了と回収) を 3 台で実測 | ユーザー名前空間は上限 0 で起動失敗。運用先の Agent Sandbox とテンプレート制限は未検証。[追加ランタイム](poc/sandbox/#ランタイムの選択) は任意 |
-| [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) の失敗・成功・スキップ、ジョブ権限、成果物の権限剥奪と削除を確認。署名付き URL は削除まで再利用できた | [互換性比較](poc/gitea/compatibility.md) の GitHub 側の実測、期限切れと物理削除 |
+| [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) の失敗・成功・スキップ、ジョブ権限、成果物の権限剥奪と削除を確認。署名付き URL は削除まで再利用できた | [互換性比較](poc/gitea/compatibility.md) の GitHub 側の実測、Runner からテスト実行の分離、期限切れと物理削除 |
 | [#5 ハーネス](poc/harness/) | [Codex ACP](poc/harness/codex-local.md)、[Kiro CLI と MCP](poc/harness/kiro-pod.md)、[Kiro Crew の標準 KAS とレビュー](poc/harness/crew-live.md) を実測 | 任意の課題に対する権限・終了制御、配布条件の確認 |
 | [#6 通し検証](poc/e2e/) | 3 種のハーネスで修正・再テスト・差分復元に成功。途中停止、上限停止、内部 push 直前の失効も検査 | Webhook の実配信、プロセス再起動後の重複防止 |
-| [#7 設計判断](docs/adr/0001-m0.md) | 5 項目の採否と再検討条件、M1 以降の構成を決定 | M0 の未検証事項を解消して M1 着手を再判定 |
+| [#7 設計判断](docs/adr/0001-m0.md) | [実行環境の比較と隔離条件](docs/adr/0002-execution.md)、M1 以降の構成を決定 | M0 の未検証事項を解消して M1 着手を再判定 |
 
 [通し検証](poc/e2e/) は `npm run poc:e2e` で実行できる。途中停止は `npm run poc:e2e -- cancel`、再修正上限は `npm run poc:e2e -- exhaust` で検証する。権限剥奪は `npm run poc:e2e -- revoke` で模擬できる。
 
@@ -84,10 +84,14 @@ flowchart TB
     Check -->|"管理側だけが内部 push"| Git
     subgraph InternalCI["内部 CI · Gitea Actions"]
         Init["登録用 Secret は初期化時だけ使用"] --> CI["使い捨て Runner"]
+        CI -->|"固定 SHA の入力"| Test["隔離したテスト環境"]
+        Test -->|"実行結果"| CI
     end
     Git -->|"対象を読むジョブトークン"| CI
     CI -->|"対象 SHA、実行 ID、テスト結果"| Task
 ```
+
+**内部・外部を問わず、リポジトリと Agent の生成コードはすべて未信頼として扱う。** 依存導入やテストも [隔離された専用環境](docs/adr/0002-execution.md) で行う。現在の PoC は固定サンプルに限定し、実リポジトリの実行は未検証。
 
 [実行環境](poc/sandbox/#ランタイムの選択) は管理者の許可リストから選ぶ。既定のランタイムでも Run ごとの作業領域、通信制限、停止と回収は必須。指定した環境が使えないときに、既定の環境へ自動で切り替えない。
 

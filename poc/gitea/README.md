@@ -37,7 +37,7 @@
 
 同時起動時には WSL2 の inotify インスタンス上限（128）に達し、kube-proxy で `fsnotify watcher init: too many open files` が出て CoreDNS が Ready にならなかった。共通の [起動スクリプト](../with-kind.sh) は同じ作業ツリー内の検証を flock で直列化し、最大 15 分待つ。この検証では kube-proxy と CoreDNS が起動してから Gitea を作成する。Gitea と対照用 Pod が各 1 台で固定なので、起動後の IP を取得して Runner の `hostAliases` に渡す。DNS への通信許可も不要になる。登録前には同じ Pod から `/api/healthz` が応答することを確認する。Pod の入れ替えやサービスの冗長化を行う本番環境では名前解決を別途設計する。
 
-Runner の `host` はこの Pod 内のシェルを使う。任意のワークフローに対する防御は未検証のため、信頼済みの検証データだけを使う。0 件、古い成功、ワークフロー差し替えは [ローカル検証](../ci/) を参照。GitHub Actions との違いは [互換性比較](compatibility.md) にまとめた。
+Runner の `host` はこの Pod 内のシェルを使う。この経路は固定サンプルに限定する。[送信前の検査](fixture.sh) が Git のツリー ID を照合し、ファイルの内容・権限、ワークフロー、成果物送信処理を含めて事前に確認した組み合わせだけを受け付ける。実リポジトリは内部・外部を問わず未信頼とし、[Runner と資格情報を共有しない環境](../../docs/adr/0002-execution.md) でテストする設計とした。分離後の実測は未実施。0 件、古い成功、ワークフロー差し替えは [ローカル検証](../ci/) を参照。GitHub Actions との違いは [互換性比較](compatibility.md) にまとめた。
 
 ## 保持期限と後片付け
 

@@ -108,6 +108,7 @@ run_case() {
   git add .
   git commit -qm "$2"
   sha=$(git rev-parse HEAD)
+  bash "$here/fixture.sh" "$mode" "$sha"
   if [[ -n ${base:-} ]]; then
     # Reject all changes outside the one regular source file in the trusted tree.
     [[ $(git diff --no-renames --name-only "$base" "$sha") = add.js ]]
@@ -231,8 +232,9 @@ run_case success "Fix addition"
 echo "No source changes." >README.md
 git add README.md
 git commit -qm "Documentation only"
-git push -q origin main
 sha=$(git rev-parse HEAD)
+bash "$here/fixture.sh" "$mode" "$sha"
+git push -q origin "$sha:refs/heads/main"
 api "$repo/branches/main" | jq -e --arg sha "$sha" '.commit.id==$sha' >/dev/null
 # The server may omit filtered pushes entirely. An absent run is never a pass.
 sleep 10
