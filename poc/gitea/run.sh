@@ -3,31 +3,57 @@
 set -euo pipefail
 export KIND_EXPERIMENTAL_PROVIDER=docker DOCKER_HOST=unix:///var/run/docker.sock DOCKER_CONTEXT=''
 umask 077
+mode=${1:-standalone}
+[[ $# -le 1 && ($mode = standalone || $mode = --controlled) ]] || exit 2
 cd "$(dirname "$0")"
 here=$PWD
 tmp=$(mktemp -d)
 export KUBECONFIG="$tmp/kubeconfig"
 cluster=iris-gitea-$(openssl rand -hex 6)
+base=
+created=false
+cleanup() {
+  local status=$?
+  if [[ -n ${forward:-} ]]; then kill "$forward" 2>/dev/null || true; fi
+  if [[ $created = true ]]; then kind delete cluster --name "$cluster" || status=1; fi
+  rm -rf -- "$tmp" || status=1
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+if [[ $mode = --controlled ]]; then
+  read -r -t 30 encoded
+  printf '%s' "$encoded" | base64 -d >"$tmp/input"
+  cmp "$tmp/input" "$here/../../fixtures/add/add.js"
+fi
 images=(gitea/gitea:29.0.0-rootless gitea/runner:6.2.1 node:24)
 for image in "${images[@]}"; do
   docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
 done
-cleanup() {
-  if [[ -n ${forward:-} ]]; then kill "$forward" 2>/dev/null || true; fi
-  kind delete cluster --name "$cluster"
-  rm -rf -- "$tmp"
-}
-trap cleanup EXIT
-trap 'exit 1' INT TERM
+created=true
 kind create cluster --name "$cluster" --kubeconfig "$KUBECONFIG" --wait 90s
+k() { kubectl --context "kind-$cluster" "$@"; }
+# Node Ready alone does not guarantee that cluster services are routable.
+k -n kube-system rollout status daemonset/kube-proxy --timeout=60s
+k -n kube-system rollout status deployment/coredns --timeout=60s
 docker image save --platform=linux/amd64 "${images[@]}" -o "$tmp/lab.tar"
 kind load image-archive --name "$cluster" "$tmp/lab.tar"
-k() { kubectl --context "kind-$cluster" "$@"; }
 k create -f network.yaml
 k create -f gitea.yaml
 k wait --for=condition=Ready pod/gitea pod/iris-blocked --timeout=90s
-k exec iris-blocked -- node -e 'fetch("http://iris-blocked:3000/", {signal: AbortSignal.timeout(5000)})
-  .then(r => r.text()).then(body => require("node:assert/strict").equal(body, "iris-blocked"))'
+# This disposable cluster has a single fixed backend per role. Pin their
+# addresses for the lifetime of the test so Runner needs no DNS egress.
+git_ip=$(k get pod gitea -o jsonpath='{.status.podIP}')
+blocked_ip=$(k get pod iris-blocked -o jsonpath='{.status.podIP}')
+[[ -n $git_ip && -n $blocked_ip && $git_ip != "$blocked_ip" ]]
+check_control() {
+  k exec iris-blocked -- node -e 'fetch("http://" + process.argv[1] + ":3000/", {signal: AbortSignal.timeout(5000)})
+  .then(r => r.text()).then(body => require("node:assert/strict").equal(body, "iris-blocked"))' "$blocked_ip"
+}
+check_control
+aliases=$(jq -nc --arg git "$git_ip" --arg blocked "$blocked_ip" \
+  '{spec:{hostAliases:[{ip:$git,hostnames:["gitea"]},{ip:$blocked,hostnames:["iris-blocked"]}]}}')
+k patch --local --type=merge -f runner.yaml -p "$aliases" -o json >"$tmp/runner.json"
 kubectl --context "kind-$cluster" port-forward --address 127.0.0.1 svc/gitea :3000 >"$tmp/port" 2>&1 &
 forward=$!
 for _ in {1..50}; do
@@ -61,35 +87,101 @@ git remote add origin "$url/iris/add.git"
 mkdir -p .gitea/workflows
 cp "$here/check.yaml" .gitea/workflows/test.yml
 cp "$here"/../../fixtures/add/{add.js,add.test.js,package.json} .
+if [[ $mode = --controlled ]]; then cp "$tmp/input" add.js; fi
 
 run_case() {
-  local expected=$1 sha runner run job id
+  local expected=$1 sha runner run job id complete=false
   git add .
   git commit -qm "$2"
   sha=$(git rev-parse HEAD)
-  runner=$(k create -f "$here/runner.yaml" -o name)
-  k wait --for=condition=Ready "$runner" --timeout=60s
+  if [[ -n ${base:-} ]]; then
+    # Reject all changes outside the one regular source file in the trusted tree.
+    [[ $(git diff --no-renames --name-only "$base" "$sha") = add.js ]]
+    [[ $(git ls-tree "$sha" -- add.js) = "100644 blob "* ]]
+  fi
+  runner=$(k create -f "$tmp/runner.json" -o name)
+  if ! k wait --for=condition=Ready "$runner" --timeout=75s; then
+    k logs "$runner" -c preflight >&2 || true
+    k get "$runner" -o json | jq '[.status.initContainerStatuses[], .status.containerStatuses[]]
+      | map({name, reason: (.state.terminated.reason // .state.waiting.reason), code: .state.terminated.exitCode})' >&2
+    exit 1
+  fi
+  k logs "$runner" -c preflight
+  check_control
   git push -q origin main
   for _ in {1..90}; do
-    run=$(api "$repo/actions/runs" | jq -c --arg sha "$sha" '.workflow_runs[] | select(.head_sha==$sha)')
-    if [[ -n $run ]] && jq -e '.status=="completed" or .status=="failure" or .status=="success"' <<<"$run" >/dev/null; then break; fi
+    if [[ $(k get "$runner" -o jsonpath='{.status.phase}') = Failed ]]; then
+      echo "Runner terminated without a CI result" >&2
+      k get "$runner" -o json | jq '.status.containerStatuses[] | {name, exit: .state.terminated.exitCode, reason: .state.terminated.reason}' >&2
+      exit 1
+    fi
+    run=$(api "$repo/actions/runs" | jq -c --arg sha "$sha" '[.workflow_runs[] | select(.head_sha==$sha)] |
+      if length==1 then .[0] elif length>1 then error("ambiguous CI run") else empty end')
+    if [[ -n $run ]] && jq -e '.status=="completed" or .status=="failure" or .status=="success"' <<<"$run" >/dev/null; then complete=true; break; fi
     sleep 1
   done
-  [[ -n $run ]] || { echo "No workflow run for $sha" >&2; exit 1; }
+  [[ $complete = true ]] || { echo "No completed workflow run" >&2; exit 1; }
   id=$(jq -er '.id' <<<"$run")
   job=$(api "$repo/actions/runs/$id/jobs" | jq -er '.jobs | select(length==1) | .[0].id')
   api "$repo/actions/jobs/$job/logs" >"$tmp/log"
-  printf '%s sha=%s run=%s job=%s runner=%s\n' "$expected" "$sha" "$id" "$job" "$runner"
-  grep -E 'Z (IRIS_CHECKOUT [a-f0-9]{40} |IRIS_ACCESS own=[0-9]+ |# (tests|pass|fail) [0-9]+$)' "$tmp/log"
+  if [[ $mode = standalone ]]; then
+    printf '%s sha=%s run=%s job=%s runner=%s\n' "$expected" "$sha" "$id" "$job" "$runner"
+    grep -E 'Z (IRIS_CHECKOUT [a-f0-9]{40} |IRIS_ACCESS own=[0-9]+ |# (tests|pass|fail) [0-9]+$)' "$tmp/log"
+  fi
   grep -q "IRIS_CHECKOUT $sha ${runner#pod/} isolated" "$tmp/log"
   grep -q '# tests 2$' "$tmp/log"
-  if [[ $expected = success ]]; then grep -q '# pass 2$' "$tmp/log"; else grep -q '# fail 2$' "$tmp/log"; fi
-  jq -e --arg expected "$expected" '(.conclusion // .status)==$expected' <<<"$run" >/dev/null
+  local conclusion tests passed failed
+  conclusion=$(jq -er '.conclusion // .status' <<<"$run")
+  tests=$(awk '/Z # tests [0-9]+$/{print $NF}' "$tmp/log")
+  passed=$(awk '/Z # pass [0-9]+$/{print $NF}' "$tmp/log")
+  failed=$(awk '/Z # fail [0-9]+$/{print $NF}' "$tmp/log")
+  [[ $tests = 2 && ($conclusion:$passed:$failed = success:2:0 || $conclusion:$passed:$failed = failure:0:2) ]]
+  [[ $expected = observe || $expected = "$conclusion" ]]
   k wait --for=jsonpath='{.status.phase}'=Succeeded "$runner" --timeout=30s
-  k logs "$runner" -c job | grep -Fx 'IRIS_NETWORK iris-blocked:3000 timed out'
+  check_control
   k delete "$runner" --wait
+  if [[ $mode = --controlled ]]; then
+    jq -cn --arg sha "$sha" --arg runId "$id" --arg jobId "$job" --arg conclusion "$conclusion" \
+      --argjson passed "$passed" --argjson tests "$tests" \
+      '{sha:$sha,runId:$runId,jobId:$jobId,conclusion:$conclusion,tests:$tests,passed:$passed}' >&3
+  fi
 }
 run_case failure "Broken addition"
+if [[ $mode = --controlled ]]; then
+  base=$(git rev-parse HEAD)
+  for attempt in 1 2 3; do
+    read -r -t 90 command
+    case "$command" in
+      stop) exit 0 ;;
+      restore)
+        fixed=$(git rev-parse HEAD)
+        git diff --binary --full-index "$base" "$fixed" >"$tmp/expected.patch"
+        git clone -q "$url/iris/add.git" "$tmp/restored"
+        git -C "$tmp/restored" checkout -q --detach "$fixed"
+        git -C "$tmp/restored" diff --binary --full-index "$base" "$fixed" | cmp "$tmp/expected.patch" -
+        cmp add.js "$tmp/restored/add.js"
+        test -s "$tmp/expected.patch"
+        jq -cn --arg sha "$fixed" --rawfile patch "$tmp/expected.patch" '{sha:$sha,patch:$patch}' >&3
+        echo "Restored matching patch from internal Git"
+        exit 0 ;;
+      fix|cancel|fail-1|fail-2)
+        [[ $attempt -le 2 ]]
+        node "$here/../e2e/edit.ts" "$cluster" "$command"
+        if [[ $command = cancel ]]; then
+          [[ $(git rev-parse HEAD) = "$base" ]]
+          test -z "$(git status --porcelain)"
+          exit 0
+        fi
+        printf 'edit-complete\n' >&3
+        read -r -t 45 permission
+        if [[ $permission = stop ]]; then exit 0; fi
+        [[ $permission = publish ]]
+        run_case observe "Fix addition" ;;
+      *) exit 2 ;;
+    esac
+  done
+  exit 1
+fi
 sed -i 's/return a - b;/return a + b;/' add.js
 run_case success "Fix addition"
 

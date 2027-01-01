@@ -15,17 +15,54 @@ spec:
     fsGroup: 1000
     seccompProfile: {type: RuntimeDefault}
   initContainers:
-    - name: register
-      image: docker.io/gitea/runner:6.2.1
+    - name: preflight
+      image: docker.io/library/node:24
       imagePullPolicy: Never
       securityContext: &restricted
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
         capabilities: {drop: [ALL]}
+      # Check the Pod's egress before mounting the registration token or serving jobs.
+      command: ["node", "--input-type=module", "-e"]
+      args:
+        - |
+          import { createConnection } from "node:net";
+          import { lookup } from "node:dns/promises";
+          import { setTimeout as sleep } from "node:timers/promises";
+          const ip = async name => (await lookup(name, { family: 4 })).address;
+          const [allowed, blocked] = await Promise.all([ip("gitea"), ip("iris-blocked")]);
+          if (allowed === blocked) throw Error("Invalid control address");
+          function probe(host) {
+            return new Promise(resolve => {
+              const socket = createConnection({ host, port: 3000 });
+              function done(result) { socket.destroy(); resolve(result); }
+              socket.setTimeout(2000, () => done("timeout"));
+              socket.once("connect", () => done("connected"));
+              socket.once("error", error => done(error.code));
+            });
+          }
+          let consecutive = 0;
+          for (let i = 0; i < 8 && consecutive < 2; i++) {
+            const [git, control] = await Promise.all([probe(allowed), probe(blocked)]);
+            console.log("IRIS_NETWORK", "gitea=" + git, "control=" + control);
+            consecutive = git === "connected" && control === "timeout" ? consecutive + 1 : 0;
+            if (!consecutive) await sleep(1000);
+          }
+          if (consecutive !== 2) throw Error("Runner egress check failed");
+    - name: register
+      image: docker.io/gitea/runner:6.2.1
+      imagePullPolicy: Never
+      securityContext: *restricted
       workingDir: /work
       command: ["/bin/sh", "-ec"]
       args:
         - |
+          # Wait for the allowed backend before doing one-time registration.
+          for i in $(seq 1 15); do
+            if wget -q -T 2 -O /dev/null http://gitea:3000/api/healthz; then break; fi
+            sleep 1
+          done
+          wget -q -T 3 -O /dev/null http://gitea:3000/api/healthz
           cp /usr/local/bin/gitea-runner /work/runner
           exec ./runner register --instance http://gitea:3000/ --no-interactive \
             --ephemeral --labels iris:host --name "$HOSTNAME" --token-file /auth/token
@@ -41,16 +78,7 @@ spec:
       env:
         - {name: HOME, value: /work}
       workingDir: /work
-      command: ["/bin/sh", "-ec"]
-      args:
-        - |
-          # An unrelated service listening on the same port must be unreachable.
-          getent ahostsv4 iris-blocked >/dev/null
-          rc=0
-          curl --noproxy '*' --connect-timeout 3 --max-time 5 -so /dev/null http://iris-blocked:3000/ || rc=$?
-          test "$rc" = 28
-          echo "IRIS_NETWORK iris-blocked:3000 timed out"
-          exec /work/runner daemon --once
+      command: ["/work/runner", "daemon", "--once"]
       volumeMounts:
         - {name: work, mountPath: /work}
         - {name: tmp, mountPath: /tmp}

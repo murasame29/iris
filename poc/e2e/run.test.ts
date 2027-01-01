@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fixture, type Read } from "../identity/github.ts";
+import { controller, expectedPatch, parseJob } from "./run.ts";
+import { editSandbox } from "./edit.ts";
+
+const read: Read = async () => ({ ok: true, file: fixture });
+const job = (attempt: number, success = false) => ({
+  sha: String(attempt).repeat(40), runId: String(attempt + 1), jobId: String(attempt + 1),
+  conclusion: success ? "success" : "failure", tests: 2, passed: success ? 2 : 0,
+});
+
+test("the isolated editor has a deadline, no credentials and no network server", () => {
+  const deadline = new Date("2030-01-01T00:00:00Z");
+  const { spec } = editSandbox(deadline);
+  const pod = spec.podTemplate.spec;
+  assert.equal(spec.shutdownTime, deadline.toISOString());
+  assert.equal(spec.shutdownPolicy, "Delete");
+  assert.equal(pod.automountServiceAccountToken, false);
+  assert.equal(pod.containers.length, 1);
+  assert.equal(pod.securityContext.runAsNonRoot, true);
+  assert.doesNotMatch(JSON.stringify(pod), /httpd|hostPath|secretKeyRef|serviceAccountToken|readinessProbe/);
+});
+
+test("malformed, skipped and mismatched Gitea summaries cannot start a repair", () => {
+  assert.deepEqual(parseJob(JSON.stringify(job(0))), job(0));
+  for (const override of [{ tests: 0 }, { passed: 2 }, { conclusion: "skipped" }, { jobId: "" },
+    { sha: "main" }, { runId: "0" }, { runId: 42 }]) {
+    assert.throws(() => parseJob(JSON.stringify({ ...job(0), ...override })));
+  }
+});
+
+test("a successful run restores only its tested SHA and revalidates disclosure", async () => {
+  let authorized = true;
+  const run = controller("success", async actor => authorized ? read(actor) : { ok: false, reason: "no_access" });
+  assert.equal(await run.next(job(0)), "fix");
+  assert.equal(await run.next(job(0)), undefined);
+  assert.equal(await run.ready(), "proceed");
+  assert.equal(await run.publish(), "publish");
+  assert.equal(await run.next(job(1, true)), "restore");
+  await assert.rejects(run.finish(), /Missing restored patch/);
+  const restored = JSON.stringify({ sha: job(1).sha, patch: expectedPatch });
+  assert.throws(() => run.restored(JSON.stringify({ sha: job(0).sha, patch: expectedPatch })));
+  assert.throws(() => run.restored(JSON.stringify({ sha: job(1).sha, patch: "unexpected content" })));
+  run.restored(restored);
+  assert.throws(() => run.restored(restored));
+  const { artifact } = await run.finish();
+  assert.equal(artifact?.sha, job(1).sha);
+  assert.equal(artifact?.patch, expectedPatch);
+  authorized = false;
+  await assert.rejects(run.finish(), /Artifact access denied/);
+});
+
+test("a failed permission check prevents the edit even after a valid CI failure", async () => {
+  const run = controller("success", async () => ({ ok: false, reason: "unavailable" }));
+  assert.equal(await run.next(job(0)), "stop");
+  await assert.rejects(run.finish());
+});
+
+test("a second failed edit and cancellation cannot yield an artifact", async () => {
+  const run = controller("exhaust", read);
+  assert.equal(await run.next(job(0)), "fail-1");
+  assert.equal(await run.ready(), "proceed");
+  assert.equal(await run.publish(), "publish");
+  assert.equal(await run.next(job(1)), "fail-2");
+  assert.equal(await run.ready(), "proceed");
+  assert.equal(await run.publish(), "publish");
+  assert.equal(await run.next(job(2)), "stop");
+  assert.deepEqual(await run.finish(), { state: "failed", artifact: undefined });
+  const cancelled = controller("cancel", read);
+  assert.equal(await cancelled.next(job(0)), "cancel");
+  assert.equal(await cancelled.ready(), "cancel");
+  assert.deepEqual(await cancelled.finish(), { state: "cancelled", artifact: undefined });
+});
+
+test("neither the edit nor its publication can be skipped or repeated", async () => {
+  const run = controller("success", read);
+  await assert.rejects(run.ready());
+  await assert.rejects(run.publish());
+  assert.equal(await run.next(job(0)), "fix");
+  await assert.rejects(run.next(job(1, true)));
+  await assert.rejects(run.publish());
+  assert.equal(await run.ready(), "proceed");
+  await assert.rejects(run.ready());
+  await assert.rejects(run.next(job(1, true)));
+  assert.equal(await run.publish(), "publish");
+  await assert.rejects(run.publish());
+  assert.equal(await run.next(job(1, true)), "restore");
+  await assert.rejects(run.next(job(2, true)));
+  run.restored(JSON.stringify({ sha: job(1).sha, patch: expectedPatch }));
+  assert.equal((await run.finish()).state, "succeeded");
+});
+
+test("revocation during the edit or CI blocks execution and restoration", async () => {
+  for (const when of ["pending", "edited", "tested"]) {
+    let authorized = true;
+    const run = controller("success", async actor => authorized ? read(actor) : { ok: false, reason: "no_access" });
+    assert.equal(await run.next(job(0)), "fix");
+    if (when !== "pending") assert.equal(await run.ready(), "proceed");
+    if (when === "tested") assert.equal(await run.publish(), "publish");
+    authorized = false;
+    const decision = when === "tested" ? await run.next(job(1, true))
+      : when === "edited" ? await run.publish() : await run.ready();
+    assert.equal(decision, "stop");
+    await assert.rejects(run.next(job(2, true)));
+    await assert.rejects(run.finish());
+  }
+});
+
+test("missing GitHub identities and invalid input cannot launch a cluster or leave a copy", t => {
+  const temp = mkdtempSync(join(tmpdir(), "iris-input-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const env = { PATH: "/usr/bin:/bin", HOME: temp, TMPDIR: temp };
+  const missing = spawnSync(process.execPath, [join(import.meta.dirname, "run.ts"), "--kind", "success", "--github"], {
+    env, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /both GitHub App test identities/);
+  for (const input of ["", "d3JvbmcK\n"]) {
+    const path = join(temp, "stdin");
+    writeFileSync(path, input);
+    const fd = openSync(path, "r");
+    rmSync(path);
+    const result = spawnSync("/bin/bash", [join(import.meta.dirname, "../gitea/run.sh"), "--controlled"], {
+      env, stdio: [fd, "pipe", "pipe"], encoding: "utf8", timeout: 5000,
+    });
+    closeSync(fd);
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.doesNotMatch(result.stderr, /kind:|docker:/);
+    assert.deepEqual(readdirSync(temp), []);
+  }
+});

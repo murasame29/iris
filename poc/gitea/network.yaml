@@ -13,25 +13,8 @@ spec:
             matchLabels: {app: gitea}
       ports:
         - {protocol: TCP, port: 3000}
-    - to:
-        - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: kube-system}
-          podSelector:
-            matchLabels: {k8s-app: kube-dns}
-      ports:
-        - {protocol: UDP, port: 53}
-        - {protocol: TCP, port: 53}
 ---
 # Same port as Gitea, different destination. Only the runner should time out.
-apiVersion: v1
-kind: Service
-metadata:
-  name: iris-blocked
-spec:
-  selector: {app: iris-blocked}
-  ports:
-    - {port: 3000}
----
 apiVersion: v1
 kind: Pod
 metadata:
