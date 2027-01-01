@@ -184,6 +184,10 @@ function App() {
       <div className="draft"><strong>{run.title}</strong><p>add.js で減算していた処理を加算に修正しました。</p>
         <code><GitBranch />iris-lab/add · main</code><code><GitCommitHorizontal />{short(run.baseSha)} → {short(run.headSha!)}</code>
         <code className="plus"><CircleCheck />{last.passed}/{last.tests} 件成功 · CI {short(last.runId)}</code>
+        <details><summary>SHA と CI ID をすべて表示</summary>
+          <dl><dt>ベース SHA</dt><dd>{run.baseSha}</dd><dt>修正 SHA</dt><dd>{run.headSha}</dd>
+            <dt>CI 実行 ID</dt><dd>{last.runId}</dd></dl>
+        </details>
       </div>
       <p>承認はこの端末の検証用です。GitHub に PR は作成されません。</p>
       {alert && <p role="alert">{alert}</p>}

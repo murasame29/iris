@@ -5,7 +5,7 @@
   --teal: #087760;
   --muted: #677575;
   --rule: #e1e6e5;
-  --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
   font-synthesis: none;
 }
 body, p, ol, h1, h2, pre { margin: 0 }
@@ -147,6 +147,12 @@ dialog p, [role=alert] { font-size: 13px; line-height: 1.8; color: var(--muted);
 .draft { margin-top: 20px; background: #f4f8f6; padding: 16px; border-radius: 10px; overflow-wrap: anywhere }
 .draft code, footer span { gap: 7px; font-size: 13px; margin-top: 8px }
 .draft p { margin-top: 4px }
+.draft code.plus, .rows .row small { font-family: inherit }
+.draft details { margin-top: 13px; font-size: 12px; color: #50615e }
+.draft summary { cursor: pointer; font-weight: 550 }
+.draft dt { margin-top: 10px }
+.draft dd { margin: 1px 0 0; font: 12px/1.6 var(--mono); color: #213632; overflow-wrap: anywhere }
+.draft dl { margin: 0 }
 .mobile, .scrim { display: none }
 .running svg, .wait svg { animation: spin 1.3s linear infinite }
 @keyframes spin { to { transform: rotate(360deg) } }

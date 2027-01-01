@@ -35,6 +35,12 @@ await withDemo(async origin => {
     await visible("修正前のテスト");
     await visible("修正後のテスト");
     await button("Draft PR を確認").click();
+    await modal.locator("summary").click();
+    const [base, head, job] = await modal.locator("dd").allTextContents();
+    assert.match(base, /^[0-9a-f]{40}$/);
+    assert.match(head, /^[0-9a-f]{40}$/);
+    assert.notEqual(base, head);
+    assert.match(job, /^[0-9a-f-]{36}$/);
     await button("ローカルで承認").click();
     await visible("承認済み");
     console.log("Verified diff, download, CI history and local approval");
@@ -67,7 +73,9 @@ await withDemo(async origin => {
     await page.locator(".tasks button").last().click();
     await visible("再修正を適用");
     await button("Draft PR を確認").click();
+    await modal.locator("summary").click();
     await fits();
+    assert.ok(await modal.evaluate(el => el.scrollWidth <= el.clientWidth));
     await button("ローカルで承認").click();
     await visible("承認済み");
     await page.reload();
