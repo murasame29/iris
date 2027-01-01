@@ -1,6 +1,6 @@
 # 内部 CI の失敗から修正・復元までをつなぐ
 
-[Issue #6](https://github.com/murasame29/iris/issues/6) のうち、実モデルに依存しない部分を動かす。実際の Kubernetes Agent Sandbox と Gitea Actions を使う。本人認証は既定でダミーの A と B、編集処理は固定のシェルスクリプト。外部の GitHub リポジトリへ Push する経路はない。
+[Issue #6](https://github.com/murasame29/iris/issues/6) の検証。実際の Kubernetes Agent Sandbox と Gitea Actions を使う。既定の本人認証はダミーの A と B。編集は既定で固定処理を使い、明示した場合だけ Kiro CLI の修正案を使う。外部の GitHub リポジトリへ Push する経路はない。
 
 ## 再現手順
 
@@ -13,6 +13,18 @@ npm run poc:e2e -- exhaust
 ```
 
 キャンセルや上限到達を期待するテストでは、指定の状態で止まり成果物が返らない場合にコマンドが成功する。最後の JSON の `state` と終了コードの両方を確認する。通常の `npm run check` はクラスタも認証情報も使わない。
+
+## Kiro CLI の修正案で実行する
+
+[単体プローブの実行条件](../harness/kiro.md) を満たし、利用枠内での実行を確認できた場合に限り、次を実行する。実モデルへの依頼を 1 件送る。追加購入や課金設定の変更は行わない。
+
+```sh
+npm run poc:e2e -- success --kiro-included-credits
+```
+
+初回の CI 失敗、Sandbox の準備と通信遮断、本人権限を確認してから WSL 側で Kiro CLI を起動する。入力は既知の加算関数と失敗件数のみ。ツール、MCP、追加リソースを使わない。CLI のログインや GitHub トークンは Sandbox と Runner へ渡さない。
+
+返答が期待する 1 演算子の変更だけに一致したとき、本人権限をもう一度確認し、その本文を標準入力で Sandbox に渡してファイルを置き換える。出力不一致、権限失効、ツール要求、再テスト失敗時も、固定処理への切り替えやモデルの再試行は行わない。キャンセルと上限停止のシナリオではこのフラグを拒否する。CLI 自体を Pod 内で動かす検証と、モデルがツールを使って編集する検証は別途必要。
 
 ## どの境界を通るか
 
@@ -28,9 +40,12 @@ WSL2 で [Gitea の実機検証](../gitea/) と同じ構成と [Agent Sandbox v1
 
 | 条件 | Task ID / Iris Run ID | 内部コミットと CI | 終了時の確認 |
 | --- | --- | --- | --- |
-| 成功 | `89e08be3-5aa1-41fd-ab7e-799473d73045` / `0cec5374-131d-4e31-b0a7-0dfa8804b6a6` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。新しい clone の差分を照合して返却 |
+| Kiro CLI | `ce5e78c1-b0a9-4fca-a2b9-1d417317375c` / `094e9b03-bef9-486d-a27b-3488d8157abc` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。依頼 1 件、修正案の取得と照合に 5,676 ms。Sandbox で適用し、差分を復元 |
+| 固定処理 | `89e08be3-5aa1-41fd-ab7e-799473d73045` / `0cec5374-131d-4e31-b0a7-0dfa8804b6a6` | 1 で 0/2 成功 → 2 で `e2f33eb` が 2/2 成功 | `succeeded`。新しい clone の差分を照合して返却 |
 | キャンセル | `47640274-bf1b-4ac6-a1f5-3bb3c099c981` / `0dd2fc24-4801-41b6-922e-868f3a2b8ce1` | 1 で 0/2 成功。Sandbox の起動後に停止 | `cancelled`。編集・修正コミット・次の CI・成果物なし |
 | 上限 | `56865f34-0e62-4b8d-9c6e-94deab43358b` / `9d096627-1c54-4e90-850c-d618c8e8ab81` | 1 → 2 で `486e812` → 3 で `0f9ba8d`。各 0/2 成功 | `failed`。再修正 1 回で停止、成果物なし |
+
+Kiro の実測は Kiro CLI 2.37.0、v2 エンジン、ACP v1 を使用した。本人権限は全行とも疑似 A・B。Kiro の行では Runner 2 台とも、初回から Gitea への接続成功と対照先のタイムアウトを確認した。
 
 初期 SHA は各実行で `327dc493dfbc7e2c3edfd4de12bfa63efc96a20f`。成功時の修正 SHA は `e2f33ebf37b6474b9357ab08a5a702daf7c2dfbd`。再送したイベントはすべて `ignored` となった。CI ごとに別の Runner を作成し、終了後に削除した。編集用 Pod・Sandbox・PVC が残っていないことを確認してから各クラスタを削除した。
 

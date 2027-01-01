@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import type { Report } from "../ci/verify.ts";
 import { fixture, githubFromEnv, type Read } from "../identity/github.ts";
+import { probeKiro, type KiroResult } from "../harness/kiro.ts";
 import { createRun } from "../lifecycle/run.ts";
 
 type Scenario = "success" | "exhaust" | "cancel";
@@ -38,7 +39,8 @@ export function parseJob(line: string): Job {
   return job;
 }
 
-export function controller(scenario: Scenario, read: Read) {
+export function controller(scenario: Scenario, read: Read, repair?: () => Promise<KiroResult>) {
+  assert.ok(!repair || scenario === "success", "A model cannot be used for retry or cancellation tests");
   const taskId = randomUUID();
   const runId = randomUUID();
   const seen = new Set<string>();
@@ -73,6 +75,10 @@ export function controller(scenario: Scenario, read: Read) {
     }
     if (action === "failed") return "stop";
     assert.equal(action, "repair");
+    if (repair && attempt > 0) {
+      run.cancel();
+      return "stop";
+    }
     phase = "sandbox";
     if (scenario === "cancel") return "cancel";
     attempt++;
@@ -90,8 +96,25 @@ export function controller(scenario: Scenario, read: Read) {
       run.revoke();
       return "stop";
     }
+    let decision = "proceed";
+    if (repair) {
+      // The worker never receives CLI credentials. Only this single, exact
+      // source change may enter the Pod after rechecking the owner's access.
+      assert.equal(attempt, 1, "Model retries are disabled");
+      const proposed = await repair();
+      if (proposed.status !== "matched" || proposed.prompts !== 1
+          || proposed.candidate !== fixture.replace("a - b", "a + b")) {
+        run.cancel();
+        return "stop";
+      }
+      if (!(await read("A")).ok) {
+        run.revoke();
+        return "stop";
+      }
+      decision = "kiro " + Buffer.from(proposed.candidate).toString("base64");
+    }
     phase = "editing";
-    return "proceed";
+    return decision;
   }
 
   async function publish() {
@@ -130,16 +153,22 @@ export function controller(scenario: Scenario, read: Read) {
   return { next, ready, publish, restored, finish };
 }
 
-async function runProbe(scenario: Scenario, live: boolean) {
+async function runProbe(scenario: Scenario, live: boolean, kiro: boolean) {
   const read: Read = live ? githubFromEnv() : async actor => actor === "A"
     ? { ok: true, file: fixture } : { ok: false, reason: "no_access" };
   const source = await read("A");
   assert.ok(source.ok && source.file === fixture, "Read-only access to the test fixture required");
   const other = await read("B");
   assert.ok(!other.ok && other.reason === "no_access", "B must not have access");
-  console.log({ identity: live ? "GitHub App" : "simulated", harness: "fixed", scenario,
+  console.log({ identity: live ? "GitHub App" : "simulated", harness: kiro ? "kiro-cli" : "fixed", scenario,
     ...(live ? { sourceSha: process.env.IRIS_TEST_SHA } : {}) });
-  const state = controller(scenario, read);
+  const state = controller(scenario, read, kiro ? async () => {
+    const started = Date.now();
+    const result = await probeKiro("once");
+    console.log(JSON.stringify({ harness: "kiro-cli", engine: "v2", prompts: result.prompts,
+      status: result.status, elapsedMs: Date.now() - started }));
+    return result;
+  } : undefined);
   const home = mkdtempSync(join(tmpdir(), "iris-e2e-"));
   try {
     const child = spawn("bash", [join(import.meta.dirname, "../gitea/run.sh"), "--controlled"], {
@@ -174,9 +203,11 @@ async function runProbe(scenario: Scenario, live: boolean) {
 }
 
 if (import.meta.main) {
-  const [flag, scenario = "success", identity, ...extra] = process.argv.slice(2);
+  const [flag, scenario = "success", ...options] = process.argv.slice(2);
+  const kiro = options.includes("--kiro-included-credits");
+  const live = options.includes("--github");
   assert.ok(flag === "--kind" && (scenario === "success" || scenario === "exhaust" || scenario === "cancel")
-    && (!identity || identity === "--github") && !extra.length,
-    "usage: node poc/e2e/run.ts --kind [success|exhaust|cancel] [--github]");
-  await runProbe(scenario, identity === "--github");
+    && (!kiro || scenario === "success") && options.length === Number(kiro) + Number(live),
+    "usage: node poc/e2e/run.ts --kind [success|exhaust|cancel] [--github] [--kiro-included-credits]");
+  await runProbe(scenario, live, kiro);
 }

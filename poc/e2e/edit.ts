@@ -64,15 +64,22 @@ export async function edit(cluster: string, mode: string) {
     }
     kubectl(["-n", "default", "wait", "--for=condition=Ready", "pod/iris-blocked", "--timeout=5s"]);
     console.log("Agent Sandbox ready", pod, mode);
+    let replacement = "";
     const channel = createInterface({ input: process.stdin });
     try {
       writeSync(3, "sandbox-ready\n");
-      const decision = await channel.question("", { signal: AbortSignal.timeout(45_000) });
+      const decision = await channel.question("", { signal: AbortSignal.timeout(90_000) });
       if (mode === "cancel") {
         assert.equal(decision, "cancel");
         return;
       }
-      assert.equal(decision, "proceed", "Edit authorization unavailable");
+      if (decision.startsWith("kiro ")) {
+        replacement = decision.slice(5);
+        assert.ok(mode === "fix" && replacement === Buffer.from(fixture.replace("a - b", "a + b")).toString("base64"),
+          "Unexpected model candidate");
+      } else {
+        assert.ok(decision === "proceed", "Edit authorization unavailable");
+      }
     } finally {
       channel.close();
     }
@@ -83,16 +90,21 @@ export async function edit(cluster: string, mode: string) {
       test ! -e /work/add.js
       read -r failure
       test "$failure" = "# fail 2"
+      read -r replacement
       cat > /work/add.js
-      if [ "$1" = fix ]; then
+      if [ -n "$replacement" ]; then
+        printf '%s' "$replacement" | base64 -d > /work/proposed.js
+        mv /work/proposed.js /work/add.js
+      elif [ "$1" = fix ]; then
         sed -i 's/return a - b;/return a + b;/' /work/add.js
       else
         echo "// $1" >> /work/add.js
       fi
       cat /work/add.js
-    `, "fixture", mode], "# fail 2\n" + source);
+    `, "fixture", mode], "# fail 2\n" + replacement + "\n" + source);
     const expected = mode === "fix" ? source.replace("a - b", "a + b") : source + "// " + mode + "\n";
-    assert.equal(candidate, expected);
+    assert.ok(candidate === expected, "Unexpected Sandbox edit");
+    if (replacement) console.log("Applied verified Kiro edit inside Agent Sandbox");
     writeFileSync("add.js", candidate);
   } finally {
     k("delete", "sandbox/run-a", "--cascade=foreground", "--wait", "--timeout=60s");

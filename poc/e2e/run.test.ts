@@ -144,3 +144,52 @@ test("missing GitHub identities and invalid input cannot launch a cluster or lea
     assert.deepEqual(readdirSync(temp), []);
   }
 });
+
+test("a model edit is single-use, reauthorized and limited to the exact fixture repair", async () => {
+  const fixed = fixture.replace("a - b", "a + b");
+  let calls = 0;
+  const solve = async () => {
+    calls++;
+    return { status: "matched" as const, prompts: 1, candidate: fixed };
+  };
+  for (const mode of ["cancel", "exhaust"] as const) assert.throws(() => controller(mode, read, solve));
+  const run = controller("success", read, solve);
+  assert.equal(await run.next(job(0)), "fix");
+  assert.equal(await run.next(job(0)), undefined);
+  assert.equal(calls, 0);
+  assert.equal(await run.ready(), "kiro " + Buffer.from(fixed).toString("base64"));
+  await assert.rejects(run.ready());
+  assert.equal(await run.publish(), "publish");
+  assert.equal(await run.next(job(1)), "stop");
+  await assert.rejects(run.ready());
+  assert.equal(calls, 1);
+});
+
+test("tool use, missing or unexpected output, or mid-prompt revocation blocks the edit", async () => {
+  for (const failure of ["denied", "mismatch", "revoked", "multiple", "missing"]) {
+    let active = true;
+    const run = controller("success", async actor => active ? read(actor) : { ok: false, reason: "no_access" },
+      async () => {
+        active = failure !== "revoked";
+        return { status: failure === "denied" ? "denied" : "matched", prompts: failure === "multiple" ? 2 : 1,
+          candidate: failure === "missing" ? undefined : failure === "mismatch" ? "dummy-secret"
+            : fixture.replace("a - b", "a + b") };
+      });
+    assert.equal(await run.next(job(0)), "fix");
+    assert.equal(await run.ready(), "stop");
+    await assert.rejects(run.publish());
+    await assert.rejects(run.finish());
+  }
+});
+
+test("ambiguous flags and other scenarios cannot opt into a Kiro request", () => {
+  const flag = "--kiro-included-credits";
+  for (const args of [["cancel", flag], ["exhaust", flag], ["success", flag, flag],
+    ["success", "--kiro"], ["success", flag, "--other"]]) {
+    const result = spawnSync(process.execPath, [join(import.meta.dirname, "run.ts"), "--kind", ...args],
+      { env: { HOME: "/nonexistent", PATH: "/nonexistent" }, encoding: "utf8", timeout: 5000 });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /usage: node poc\/e2e\/run.ts/);
+    assert.equal(result.stdout, "");
+  }
+});
