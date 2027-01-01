@@ -12,7 +12,7 @@ export function cleanSecret(raw: string) {
 }
 
 // Raw TTY input only. No shell argument, history, environment variable or file.
-async function secretInput() {
+export async function secretInput() {
   const input = process.stdin;
   if (!input.isTTY || !process.stderr.isTTY || input.isRaw) throw Error("対話端末を使用してください。");
   const lines = createInterface({ input, terminal: false, historySize: 0 });

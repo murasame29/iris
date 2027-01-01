@@ -28,7 +28,7 @@ npm run poc:ci
 
 | Issue | 確認できた範囲 | 残っている確認 |
 | --- | --- | --- |
-| [#2 本人権限](poc/identity/) | 一般メンバーの App 認可で取得。[Read 解除後約 680 ms で配信停止](poc/identity/#一般メンバーの実測)。[待機中の SSE 接続終了](poc/identity/#接続中のログ配信を止める) と再接続拒否をローカルで確認 | 初めから閲覧できない別人 B の実アカウントで検証 |
+| [#2 本人権限](poc/identity/) | 一般メンバーの App 認可で取得。[Read 解除後約 680 ms で配信停止](poc/identity/#一般メンバーの実測)。[組織から外れた本人の閲覧拒否](poc/identity/#組織から外れた本人の閲覧拒否) と [待機中の SSE 接続終了](poc/identity/#接続中のログ配信を止める)・再接続拒否を確認 | 初めから閲覧できない別人 B の実アカウントで検証 |
 | [#3 Agent Sandbox](poc/sandbox/) | [起動前の通信制御](poc/network/)、2 Run の分離と回収、Controller の権限と Pod 定義の制限。[gVisor の実機試験](poc/sandbox/#gvisor-の検証) ではループバックだけを許可 | サポート対象のランタイムと運用環境の CNI で検証 |
 | [#4 内部 Git・CI](poc/ci/) | [Gitea Actions](poc/gitea/) の失敗・成功・スキップ、ジョブ権限、成果物の権限剥奪と削除を確認。署名付き URL は削除まで再利用できた | [互換性比較](poc/gitea/compatibility.md) の GitHub 側の実測、期限切れと物理削除 |
 | [#5 ハーネス](poc/harness/) | [Codex ACP](poc/harness/codex-local.md)、[Kiro CLI と MCP](poc/harness/kiro-pod.md)、[Kiro Crew の標準 KAS とレビュー](poc/harness/crew-live.md) を実測 | 任意の課題に対する権限・終了制御、配布条件の確認 |

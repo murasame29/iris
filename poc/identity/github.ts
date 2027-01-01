@@ -48,6 +48,61 @@ export function memberAccess(repo: string, expected: Registration, user: User, s
   return access(repo, fixtureSha, user, undefined, send, { appId, installationId, repoId, ownerId });
 }
 
+async function appGet(send: Send, token: string | undefined, path: string, accept = "application/vnd.github+json") {
+  if (!token) throw Error("Missing user token");
+  const response = await send("https://api.github.com" + path, {
+    method: "GET", redirect: "error", credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(5000),
+    headers: { Authorization: "Bearer " + token, Accept: accept, "X-GitHub-Api-Version": "2026-03-10" },
+  });
+  if (response.redirected) throw Error("Unexpected GitHub redirect");
+  return response;
+}
+
+// Probe denial as the former member only. A 404 cannot verify the repository
+// ID or installation by itself, so the owner checks those independently.
+export function removedMemberAccess(repo: string, expected: Registration, user: User, send: Send = fetch): Read {
+  const { appId, installationId, repoId, ownerId } = expected;
+  const { token } = user;
+  let id = user.id;
+  if (typeof repo !== "string" || !/^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}\/[a-z\d_][a-z\d._-]{0,99}$/i.test(repo)
+      || ![appId, installationId, repoId, ownerId].every(validId)
+      || typeof id !== "string" || (id !== "" && !/^[1-9]\d*$/.test(id))
+      || typeof token !== "string" || !/^ghu_[a-zA-Z0-9_]+$/.test(token)) throw Error("Invalid member denial settings");
+  const owner = repo.split("/")[0].toLowerCase();
+  const unavailable = { ok: false, reason: "unavailable" } as const;
+  return async actor => {
+    if (actor !== "B") return unavailable;
+    try {
+      const me = await appGet(send, token, "/user");
+      if (me.status !== 200) return failure(me.status);
+      const current = (await me.json()).id;
+      if (!validId(current) || current === ownerId || (id && id !== String(current))) return reauthenticate;
+      id = String(current);
+
+      const list = await appGet(send, token, "/user/installations?per_page=100");
+      if (list.status !== 200) return failure(list.status);
+      const { installations, total_count } = await list.json();
+      if (!Array.isArray(installations) || installations.length !== total_count || total_count > 100) return unexpected;
+      const seen = new Set<number>();
+      for (const item of installations) {
+        const account = item?.account;
+        if (!validId(item?.id) || seen.has(item.id) || item.app_id !== appId || !validId(account?.id)
+            || typeof account.login !== "string" || !account.login) return unexpected;
+        seen.add(item.id);
+        if (item.id !== installationId && account.login.toLowerCase() !== owner) continue;
+        if (item.id !== installationId || account.login.toLowerCase() !== owner || account.type !== "Organization"
+            || item.suspended_at !== null || item.repository_selection !== "selected"
+            || item.permissions?.contents !== "read" || item.permissions.metadata !== "read"
+            || Object.keys(item.permissions).length !== 2) return unexpected;
+      }
+      const result = await appGet(send, token, "/repos/" + repo);
+      return result.status === 200 ? unexpected : failure(result.status, true);
+    } catch {
+      return unavailable;
+    }
+  };
+}
+
 // Never fall back to gh, an installation token, or the operator's credentials.
 function access(repo: string, ref: string, a: User, b: User | undefined, send: Send, expected?: Registration): Read {
   const actors: Actor[] = expected ? ["A"] : ["A", "B"];
@@ -69,13 +124,8 @@ function access(repo: string, ref: string, a: User, b: User | undefined, send: S
   let orgId: number | undefined;
   let repoId = expected?.repoId;
 
-  async function get(actor: Actor, path: string, accept = "application/vnd.github+json") {
-    const response = await send("https://api.github.com" + path, {
-      method: "GET", redirect: "error", credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(5000),
-      headers: { Authorization: "Bearer " + tokens[actor], Accept: accept, "X-GitHub-Api-Version": "2026-03-10" },
-    });
-    if (response.redirected) throw Error("Unexpected GitHub redirect");
-    return response;
+  function get(actor: Actor, path: string, accept?: string) {
+    return appGet(send, tokens[actor], path, accept);
   }
 
   async function identify(actor: Actor): Promise<Denied | undefined> {

@@ -70,10 +70,15 @@ export async function ownerRepository(repo: string, run = gh) {
 }
 
 export async function registration(repo: string, slug: string, run = gh) {
+  return (await registeredOwner(repo, slug, run)).app;
+}
+
+export async function registeredOwner(repo: string, slug: string, run = gh) {
   if (typeof slug !== "string" || !/^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,99}$/.test(slug)) {
     throw Error("検証用 GitHub App の slug を確認してください。");
   }
-  const { ownerId, repoId, belongs, get } = await ownerRepository(repo, run);
+  const owner = await ownerRepository(repo, run);
+  const { ownerId, repoId, belongs, get } = owner;
   const org = repo.split("/")[0];
   const appError = "同じ組織が所有する GitHub App の登録と slug を確認してください。";
   const app = await get("/apps/" + slug, appError);
@@ -96,5 +101,5 @@ export async function registration(repo: string, slug: string, run = gh) {
   if (typeof clientId !== "string" || !/^Iv(?:1\.[a-fA-F0-9]{16}|[a-zA-Z0-9]{18})$/.test(clientId)
       || ("client_id" in app && app.client_id !== clientId)
       || ("client_id" in installation && installation.client_id !== clientId)) throw Error(appError);
-  return { clientId, appId: app.id, installationId: installation.id, ownerId, repoId };
+  return { owner, app: { clientId, appId: app.id, installationId: installation.id, ownerId, repoId } };
 }

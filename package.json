@@ -14,6 +14,7 @@
     "poc:github:check": "node poc/identity/owner.ts --check",
     "poc:github:cli": "bash poc/with-kind.sh node poc/identity/cli.ts --kind",
     "poc:github:web": "bash poc/with-kind.sh node poc/identity/browser.ts",
+    "poc:github:denied": "node poc/identity/denied.ts",
     "poc:github:owner": "bash poc/with-kind.sh node poc/identity/owner.ts --ci",
     "poc:github": "bash poc/with-kind.sh node poc/identity/guided.ts",
     "poc:sandbox": "bash poc/with-kind.sh node poc/sandbox/run.ts --kind",
