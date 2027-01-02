@@ -2,14 +2,15 @@
 
 Kubernetes 上で動くセルフホスト型の開発エージェント基盤。依頼ごとに Codex、Kiro CLI、Kiro Crew を選び、クラスタ内の Git と CI で修正を繰り返す。依頼者が確認した変更だけを、本人の権限で GitHub に提出することを目指す。
 
-[M0 技術検証](https://github.com/murasame29/iris/issues/1) と後続の実装を並行している。Kiro CLI、ローカル推論の Codex ACP、標準 KAS を使う Kiro Crew で、加算の修正から Gitea Actions の再テストと差分復元まで確認した。[設計方針と実行の安全条件](docs/adr/0001-m0.md) を決定した。[ローカルの Web UI](apps/web/) で固定課題の実行、差分と CI の確認、承認を試せる。常駐サービスと GitHub への提出は未接続。
+[M0 技術検証](https://github.com/murasame29/iris/issues/1) と後続の実装を並行している。Kiro CLI、ローカル推論の Codex ACP、標準 KAS を使う Kiro Crew で、加算の修正から Gitea Actions の再テストと差分復元まで確認した。[設計方針と実行の安全条件](docs/adr/0001-m0.md) を決定した。[ローカルの Web UI](apps/web/) で GitHub の公開ファイルを選び、実モデルによる編集、追加指示、差分の確認、ローカル承認を試せる。常駐サービスと GitHub への提出は未接続。
 
 **M1 の Run は [Kubernetes Agent Sandbox](poc/sandbox/) で実行する。** Run ごとに Sandbox と一時領域を分離する。修正ループでは前の Sandbox を回収してから次の試行を開始する。必要な CRD、Controller、実行条件が揃わないときは開始せず、Job への自動切り替えは行わない。[採用理由と他の選択肢](docs/adr/0002-execution.md#実行基盤の比較) を参照。
 
 ## 実装済みの範囲
 
-- [日本語・英語対応の Web UI](apps/web/) は `npm run demo:web` で起動する。使い捨て PostgreSQL と通信を遮断した Docker で固定課題を実行し、[内部 Git の差分](packages/internal-git/workspace.md)、CI の結果と修正履歴を確認できる。モデルには接続しない。
-- [共通実行インターフェース](packages/harness/) で Codex ACP、Kiro CLI、Kiro Crew を選択し、期限とキャンセルを扱う。通常枠の利用を明示的に許可していない有料経路は開始しない。
+- [GitHub と実モデルを使う Web UI](poc/web/) は `npm run demo:github -- murasame29/iris` で起動する。既定はローカル Ollama。Kiro CLI を選択肢に加える場合は末尾に `--kiro-included-credits` を付ける。公開ファイルの編集と追加指示、ネットワークを遮断した Docker での静的検査、差分の確認とローカル承認ができる。
+- [モデル不要の固定課題](apps/web/) は `npm run demo:web` で起動する。使い捨て PostgreSQL と通信を遮断した Docker で固定課題を実行し、[内部 Git の差分](packages/internal-git/workspace.md)、CI の結果と修正履歴を確認できる。モデルには接続しない。
+- [共通実行インターフェース](packages/harness/) で Codex ACP、Kiro CLI、Kiro Crew、Ollama を選択し、期限とキャンセルを扱う。通常枠の利用を明示的に許可していない有料経路は開始しない。
 - [単一ユーザー向け API](apps/api/) で Task と Run の作成・参照、停止、SSE での状態配信、成功した修正の差分と CI の取得を行う。本人確認とリポジトリ権限の照会は呼び出し側から渡す。
 - [PostgreSQL](packages/tasks/) に試行の取得と結果を記録し、[Controller](apps/controller/) が実行中の権限・停止と UID による回収を扱う。同じ試行を複数のワーカーに渡しても開始できるのは 1 件だけ。
 - [既存クラスタでの通し試験](poc/e2e/#api-から-agent-sandbox-まで) は固定の通信試験を実行する。本人認証と失効を模擬し、外部に API を公開しない。実リポジトリやモデルへの接続は含まない。

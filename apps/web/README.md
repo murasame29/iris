@@ -1,6 +1,16 @@
 # Iris のローカルレビュー
 
-React と Vite の画面から、固定の加算課題を実行できる。初回の起動で 1 件を自動実行する。ローカルの Git、PostgreSQL と隔離 CI を使う。Codex ACP、Kiro CLI、Kiro Crew の選択は保存するが、この画面では全経路に同じ固定の修正案を返す。モデルのクレジットと GitHub の資格情報は不要。
+React と Vite の画面で日本語と英語を切り替えられる。使い方に合わせて起動方法を選ぶ。
+
+| コマンド | 対象とモデル |
+| --- | --- |
+| `npm run demo:github -- murasame29/iris` | GitHub の公開ファイルを選び、ローカル Ollama で編集 |
+| `npm run demo:github -- murasame29/iris --kiro-included-credits` | Ollama と Kiro CLI を選択可。Kiro 選択時はファイルと依頼を外部に送り、クレジットを使用 |
+| `npm run demo:web` | 固定の加算課題をモデル接続なしで実行 |
+
+実モデルの準備、起動時の一度限りの URL、追加指示、静的検査と制約は[公開ファイルの編集手順](../../poc/web/)を参照。どのモードも GitHub への書き込みは行わない。
+
+以下は固定課題の手順。初回の起動で 1 件を自動実行する。ローカルの Git、PostgreSQL と隔離 CI を使う。Codex ACP、Kiro CLI、Kiro Crew の選択は保存するが、固定課題では全経路に同じ固定の修正案を返す。モデルのクレジットと GitHub の資格情報は不要。
 
 ## 起動
 
