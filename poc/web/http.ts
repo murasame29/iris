@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
 import { containsCredential } from "../harness/kiro-edit.ts";
 import { isHarnessRequest } from "../../packages/harness/index.ts";
-import type { Start, ReviewRun, LiveConfig, LiveStart } from "./types.ts";
+import type { Start, ReviewRun, LiveConfig, LiveStart, PublishRequest } from "./types.ts";
 
 type Viewer = {
   list(signal: AbortSignal): ReviewRun[] | Promise<ReviewRun[] | undefined>;
@@ -15,6 +15,7 @@ type Viewer = {
 type Service = Viewer & { start(input: Start): Promise<string | undefined> };
 export type LiveService = Viewer & {
   config: LiveConfig;
+  publish?(id: string, input: PublishRequest, signal: AbortSignal): Promise<boolean>;
   getConfig(signal: AbortSignal): Promise<LiveConfig | undefined>;
   start(input: LiveStart): Promise<string | undefined>;
 };
@@ -130,6 +131,22 @@ export function localApp(service: Service | LiveService, index: string, launch?:
     const id = c.req.param("id");
     if (!identifier(id) || Object.keys(await c.req.json()).length) return c.body(null, 400);
     return c.body(null, await service.cancel(id) ? 204 : 409);
+  });
+  app.post("/api/runs/:id/publish", async c => {
+    if (!("config" in service) || !service.publish || service.config.allowDraftPR !== true ||
+        service.config.runtime !== "flowers" || !service.config.persistent) return c.body(null, 403);
+    const id = c.req.param("id");
+    const body = await c.req.json() as PublishRequest;
+    const { action, repoId, repo, branch, baseSha, headSha, ciRunId, head } = body;
+    const [target] = service.config.repositories;
+    const sha = (value: unknown) => typeof value === "string" && /^[a-f0-9]{40}$/.test(value) && !/^0+$/.test(value);
+    if (!identifier(id) || Object.keys(body).length !== 8 || action !== "publish-draft"
+        || service.config.repositories.length !== 1 || repoId !== target.id || repo !== target.name
+        || branch !== target.branch || baseSha !== target.sha || !sha(baseSha) || !sha(headSha) || baseSha === headSha
+        || !identifier(ciRunId) || typeof head !== "string" || !/^iris\/[0-9a-f]{64}$/.test(head) || head === branch) {
+      return c.body(null, 400);
+    }
+    return c.body(null, await service.publish(id, body, c.req.raw.signal) ? 204 : 409);
   });
   app.post("/api/runs/:id/approve", async c => {
     const id = c.req.param("id");

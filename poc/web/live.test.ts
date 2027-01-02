@@ -7,7 +7,8 @@ import type { Repository } from "../../packages/repositories/github.ts";
 import { withTestDatabase } from "../../packages/tasks/test-database.ts";
 import { CleanupError } from "../ci/isolated.ts";
 import { liveSession } from "./live.ts";
-import type { LiveStart } from "./types.ts";
+import { approvedRefs } from "../../packages/internal-git/submission.ts";
+import type { LiveStart, PublishRequest, ReviewRun } from "./types.ts";
 
 const integration = { skip: !process.env.IRIS_TEST_DATABASE_URL && "set IRIS_TEST_DATABASE_URL" };
 const signal = new AbortController().signal;
@@ -582,5 +583,124 @@ test("shutdown while the Sandbox evidence INSERT waits rolls back both records a
       try { assert.deepEqual(await resumed.list(signal), []); }
       finally { await resumed.close(); }
     } finally { await fresh.end(); }
+  });
+});
+
+function publicationRequest(run: ReviewRun): PublishRequest {
+  const { id: repoId, branch, name } = run.repository!;
+  assert.ok(run.headSha && run.publishHead);
+  return { action: "publish-draft", repoId, repo: name, branch, baseSha: run.baseSha,
+    headSha: run.headSha, ciRunId: run.checks.at(-1)!.runId, head: run.publishHead };
+}
+
+function publishingFlowers(publish: NonNullable<Dependencies["publish"]>) {
+  const a = simulatedFlowers();
+  a.deps.catalog.list = async () => [{ ...repo }];
+  a.deps.publish = publish;
+  return a;
+}
+
+test("publication is opt-in, dedicated, single-use and survives an independent session", integration, async () => {
+  await withTestDatabase(async (pool, connect) => {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let writes = 0;
+    const a = publishingFlowers(async (workspace, draft, checks, until) => {
+      writes++;
+      const { rows } = await pool.query("SELECT status FROM iris_publications WHERE run_id = $1", [draft.runId]);
+      assert.deepEqual(rows, [{ status: "pending" }]);
+      assert.ok(await checks.canWrite(draft));
+      assert.equal((await checks.current(draft))?.ci.runId, draft.ciRunId);
+      assert.equal(await checks.canWrite({ ...draft, ownerId: "99" }), false);
+      assert.equal(await checks.current({ ...draft, ciJobId: "other" }), undefined);
+      assert.equal((await workspace.review(draft.sha)).headSha, draft.sha);
+      entered.resolve();
+      await resume.promise;
+      until.throwIfAborted();
+      return { status: "created", number: 17, head: approvedRefs(draft).head };
+    });
+    const session = await liveSession(pool, [repo.name], false, signal, a.deps, a.flowers, true);
+    let id = "";
+    try {
+      assert.equal(session.config.allowDraftPR, true);
+      const publish = session.publish!;
+      const local = await finished(session, (await session.start(input))!);
+      const localRequest = publicationRequest(local);
+      assert.ok(await session.approve(local.id, local.headSha!, localRequest.ciRunId));
+      assert.equal(await publish(local.id, localRequest, signal), false);
+      const first = await finished(session, (await session.start(input))!);
+      const task = { ...input, taskId: first.taskId, parentSha: first.headSha, instruction: "follow up" };
+      const latest = await finished(session, (await session.start(task))!);
+      assert.equal(await publish(first.id, publicationRequest(first), signal), false);
+      id = latest.id;
+      const request = publicationRequest(latest);
+      for (const change of [{ action: "approve" }, { repo: "other/project" }, { branch: "dev" }, { repoId: 77 },
+        { baseSha: "c".repeat(40) }, { ciRunId: "fake" }, { headSha: first.headSha }, { head: first.publishHead },
+        { actorId: repo.ownerId }]) {
+        assert.equal(await publish(id, { ...request, ...change } as PublishRequest, signal), false);
+      }
+      assert.equal(writes, 0);
+      const issued = publish(id, request, signal);
+      await Promise.race([entered.promise, issued.then(() => { throw Error("publication not started"); })]);
+      try {
+        assert.equal(await publish(id, request, signal), false);
+        assert.equal(await session.approve(id, request.headSha, request.ciRunId), false);
+        assert.equal(await session.start({ ...input, taskId: latest.taskId }), undefined);
+        assert.deepEqual((await session.list(signal))![0].publication, { status: "pending", head: request.head });
+      } finally { resume.resolve(); }
+      assert.ok(await issued);
+      const [done] = (await session.list(signal))!;
+      assert.deepEqual(done.publication, { status: "created", head: request.head, number: 17 });
+      assert.equal(done.publishHead, undefined);
+      assert.equal(done.approved, false);
+      assert.equal(await publish(id, request, signal), false);
+      assert.equal(await session.start({ ...task, parentSha: request.headSha }), undefined);
+      assert.equal(writes, 1);
+    } finally { resume.resolve(); await session.close(); }
+    assert.equal(a.state.open, 0);
+    const fresh = connect();
+    try {
+      const b = simulatedFlowers();
+      const restarted = await liveSession(fresh, names, false, signal, b.deps, b.flowers, true);
+      try {
+        assert.equal(restarted.publish, undefined);
+        assert.equal(restarted.config.allowDraftPR, undefined);
+        const archive = (await restarted.list(signal))!.find(r => r.id === id)!;
+        assert.ok(archive.archived && archive.readOnly && !archive.approved && !archive.publishHead);
+        assert.equal(archive.publication?.status, "created");
+        if (archive.publication?.status === "created") assert.equal(archive.publication.number, 17);
+      } finally { await restarted.close(); }
+    } finally { await fresh.end(); }
+  });
+});
+
+test("missing operator replies, invalid outcomes and interruptions cannot be retried as publication", integration, async () => {
+  await withTestDatabase(async pool => {
+    for (const fault of ["lost", "foreign", "disconnect", "permission"]) {
+      let calls = 0;
+      const stop = new AbortController();
+      const a = publishingFlowers(async (_workspace, _draft, _checks, s) => {
+        calls++;
+        if (fault === "foreign") return { status: "created", head: "iris/" + "7".repeat(64), number: 17 };
+        if (fault === "disconnect") {
+          stop.abort();
+          s.throwIfAborted();
+        }
+        throw Error("private diagnostic");
+      });
+      const session = await liveSession(pool, [repo.name], false, stop.signal, a.deps, a.flowers, true);
+      try {
+        const run = await finished(session, (await session.start(input))!);
+        const request = publicationRequest(run);
+        if (fault === "permission") a.state.access = false;
+        assert.equal(await session.publish!(run.id, request, signal), false);
+        assert.equal(await session.publish!(run.id, request, signal), false);
+        const { rows } = await pool.query("SELECT status FROM iris_publications WHERE run_id=$1", [run.id]);
+        assert.deepEqual(rows, fault === "permission" ? [] : [{ status: "pending" }]);
+        assert.equal(calls, fault === "permission" ? 0 : 1);
+        assert.doesNotMatch(JSON.stringify(await session.list(signal)) ?? "", /private diagnostic/);
+      } finally { await session.close(); }
+      assert.equal(a.state.open, 0);
+    }
   });
 });

@@ -100,7 +100,7 @@ test("all live routes require the same launch’s cookie and independent tab key
       assert.equal(denied.headers.has(tab), false);
       assert.equal(await denied.text(), "");
     }
-    for (const path of ["/runs", "/runs/run-1/approve", "/runs/run-1/cancel"]) {
+    for (const path of ["/runs", "/runs/run-1/approve", "/runs/run-1/cancel", "/runs/run-1/publish"]) {
       assert.equal((await post(auth, request, {}, path)).status, 403);
     }
   }
@@ -199,4 +199,34 @@ test("credential-shaped instructions are rejected before creating a Task without
   assert.equal(blocked.status, 422);
   assert.deepEqual(await blocked.json(), { error: "sensitive" });
   assert.deepEqual(calls, []);
+});
+
+test("only the opted-in live service accepts a separate and fully pinned draft confirmation", async () => {
+  const { service, calls, credentials, post } = setup();
+  const headers = await credentials();
+  const body = { action: "publish-draft", repoId: repo.id, repo: repo.name, branch: repo.branch, baseSha: repo.sha,
+    headSha: "b".repeat(40), ciRunId: "ci-7", head: "iris/" + "c".repeat(64) };
+  const send = (data: unknown = body, path = "publish") => post(headers, data, {}, "/runs/run-1/" + path);
+  assert.equal((await send()).status, 403);
+  service.publish = async (id, input, signal) => { calls.push([id, input]); return !signal.aborted; };
+  assert.equal((await send()).status, 403);
+  service.config.allowDraftPR = true;
+  assert.equal((await send()).status, 403);
+  Object.assign(service.config, { persistent: true, runtime: "flowers" });
+  for (const bad of [
+    { action: "approve" }, { repoId: "7" }, { repo: "other/project" }, { branch: "dev" }, { baseSha: "c".repeat(40) },
+    { headSha: repo.sha }, { headSha: "0".repeat(40) }, { ciRunId: "" }, { head: "main" },
+    { ownerId: "17" }, { draft: true }, { credential: "opaque" }, { head: undefined },
+  ]) assert.equal((await send({ ...body, ...bad })).status, 400);
+  assert.equal((await send({ headSha: body.headSha, ciRunId: body.ciRunId })).status, 400);
+  assert.equal((await send(body, "approve")).status, 400);
+  assert.deepEqual(calls, []);
+  assert.equal((await send()).status, 204);
+  assert.deepEqual(calls, [["run-1", body]]);
+  service.publish = async () => false;
+  assert.equal((await send()).status, 409);
+  service.publish = async () => { throw Error("private diagnostic"); };
+  const failed = await send();
+  assert.equal(failed.status, 503);
+  assert.doesNotMatch(await failed.text(), /private diagnostic/);
 });

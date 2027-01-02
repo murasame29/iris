@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import type { Pool } from "pg";
 import { execute, type Adapter } from "../../apps/controller/run.ts";
 import { createHarnesses, isHarnessRequest, type Input, type Proposal } from "../../packages/harness/index.ts";
-import { validId } from "../../packages/internal-git/draft.ts";
+import { approvedRefs, type Submission } from "../../packages/internal-git/submission.ts";
+import { publicationStore } from "../../packages/internal-git/publications.ts";
+import { validId, type Draft, type Checks } from "../../packages/internal-git/draft.ts";
 import { persistentApprovals } from "../../packages/internal-git/persistent.ts";
 import { openRepository } from "../../packages/internal-git/repository.ts";
 import { reviewStore, type Review } from "../../packages/internal-git/review.ts";
@@ -15,7 +18,7 @@ import { functional, workflowSha as sandboxSha, type Flowers } from "../flowers/
 import type { Report } from "../ci/verify.ts";
 import { containsCredential, kiroEditor } from "../harness/kiro-edit.ts";
 import { ollamaEditor } from "../harness/ollama-edit.ts";
-import type { LiveConfig, LiveStart, ReviewRun } from "./types.ts";
+import type { LiveConfig, LiveStart, PublishRequest, ReviewRun } from "./types.ts";
 
 type LocalWorkspace = Awaited<ReturnType<typeof openRepository>>;
 type MaybeAsync<T> = T | Promise<T>;
@@ -34,6 +37,7 @@ export type LiveDependencies = {
   kiro: Editor;
   ollama: Editor;
   check: typeof checkSource;
+  publish?(workspace: Workspace, draft: Draft, checks: Checks, signal: AbortSignal): Promise<Submission>;
 };
 type Work = { ref: RunRef; stop: AbortController; done: Promise<void> };
 const localSha = createHash("sha1").update(readFileSync(new URL("../ci/isolated.ts", import.meta.url))).digest("hex");
@@ -96,7 +100,10 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
   const repos = await deps.catalog.list(lifetime);
   const ownerId = repos[0]?.ownerId;
   if (!ownerId || repos.some(r => r.ownerId !== ownerId)) throw Error("No verified public repositories");
-  const config: LiveConfig = { ...runtime, mode: "github", repositories: [], models: kiro ? ["ollama", "kiro-cli"] : ["ollama"] };
+  // Only an explicitly enabled operator can submit from the persistent, single-repository session.
+  const publisher = persistent && repos.length === 1 && repos[0].canPush ? deps.publish : undefined;
+  const journal = publicationStore(pool);
+  const config: LiveConfig = { ...runtime, ...(publisher && { allowDraftPR: true as const }), mode: "github", repositories: [], models: kiro ? ["ollama", "kiro-cli"] : ["ollama"] };
   for (const repo of repos) {
     const { id, name, branch, sha } = repo;
     const workspace = await deps.open(repo, lifetime);
@@ -115,7 +122,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
   const latest = (taskId: string) => runs.find(r => r.taskId === taskId);
   const eligible = (taskId: string, id: string) => !lifetime.aborted && active?.ref.taskId !== taskId
     && latest(taskId)?.id === id && reviews.has(id);
-  const approvals = persistentApprovals(pool, {
+  const checks: Checks = {
     async current(draft) {
       const review = reviews.get(draft.runId);
       if (!review || !eligible(draft.taskId, draft.runId) || !await permitted(review.repo, lifetime)) return;
@@ -131,7 +138,8 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       return !!review?.repo.canPush && draft.ownerId === ownerId && eligible(draft.taskId, draft.runId)
         && await permitted(review.repo, lifetime);
     },
-  });
+  };
+  const approvals = persistentApprovals(pool, checks);
 
   async function discard(id: string) {
     await approvals.cancel(id, ownerId);
@@ -140,12 +148,12 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
   }
 
   async function approve(id: string, headSha: string, ciRunId: string) {
-    if (approving.has(id)) return false;
+    if (approving.has(id) || publishing) return false;
     approving.add(id);
     try {
       const run = runs.find(r => r.id === id);
       const review = reviews.get(id);
-      if (!run || !review || !eligible(run.taskId, id) || run.state !== "succeeded" || run.approved
+      if (!run || !review || !eligible(run.taskId, id) || run.state !== "succeeded" || run.approved || run.publication
           || run.headSha !== headSha || ciRunId !== review.ci.runId || !review.repo.canPush) return false;
       const { ci, repo } = review;
       if (!await approvals.register(id, { ...target(repo), ownerId, taskId: run.taskId, runId: id,
@@ -155,9 +163,65 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       await review.workspace.close();
       reviews.delete(id);
       run.approved = true;
+      delete run.publishHead;
       return true;
     } catch { return false; }
     finally { approving.delete(id); }
+  }
+
+  // The actor and all evidence come from the authenticated session. The browser echoes
+  // the exact destination and revision it displayed, but cannot choose another branch.
+  let publishing: Promise<void> | undefined;
+  async function publish(id: string, input: PublishRequest, request: AbortSignal) {
+    const run = runs.find(r => r.id === id), review = reviews.get(id);
+    if (!publisher || publishing || active || approving.size || request.aborted || !review || !run
+        || !run.publishHead || run.approved || run.publication || run.readOnly || !eligible(run.taskId, id)
+        || !review.repo.canPush || run.state !== "succeeded" || run.headSha !== review.ci.sha) return false;
+    const { workspace, repo, ci } = review;
+    const expected: Draft = { ...target(repo), ownerId, runId: id, taskId: run.taskId, attempt: 1, sha: ci.sha,
+      ciRunId: ci.runId, ciJobId: ci.jobId, workflowSha: ci.workflowSha, tests: ci.tests };
+    const { head } = approvedRefs(expected);
+    if (head !== run.publishHead || !isDeepStrictEqual(input, {
+      action: "publish-draft", repoId: repo.id, repo: repo.name, branch: repo.branch, baseSha: repo.sha,
+      headSha: ci.sha, ciRunId: ci.runId, head,
+    })) return false;
+    const until = AbortSignal.any([lifetime, request, AbortSignal.timeout(180_000)]);
+    const done = Promise.withResolvers<void>();
+    publishing = done.promise;
+    const approval = "publish-" + id;
+    const current = () => !until.aborted && eligible(run.taskId, id) && reviews.get(id) === review;
+    try {
+      if (!current() || !await approvals.register(approval, expected)) return false;
+      const draft = await approvals.consume(approval, ownerId, current);
+      if (!draft || !isDeepStrictEqual(draft, expected) || !current()) return false;
+      // A committed reservation survives transport errors, process death and lost responses.
+      if (!await journal.reserve(draft)) return false;
+      run.publication = { status: "pending", head };
+      delete run.publishHead;
+      const authorized = async (d: Draft) => current() && isDeepStrictEqual(d, draft)
+        && (await journal.read(d))?.status === "pending" && current();
+      const guarded: Checks = {
+        current: async d => await authorized(d) ? checks.current(d) : undefined,
+        canWrite: async d => await authorized(d) && await checks.canWrite(d) && current(),
+      };
+      const result = current() ? await publisher(workspace, draft, guarded, until) : { status: "cancelled" as const };
+      if (!await journal.finish(draft, result)) return false;
+      // Show only a validated durable result, never unchecked RPC fields.
+      const saved = await journal.read(draft);
+      if (!saved || saved.status === "pending") return false;
+      run.publication = saved;
+      return true;
+    } catch {
+      // A pending reservation is never handed to a second publisher.
+      return false;
+    } finally {
+      try {
+        if (run.publication) {
+          reviews.delete(id);
+          await workspace.close();
+        }
+      } finally { publishing = undefined; done.resolve(); }
+    }
   }
 
   async function perform(run: ReviewRun, work: Work, repo: Repository, path: string, inherited?: Workspace) {
@@ -305,6 +369,10 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
         proof, () => access(stop), stop);
       reviews.set(run.id, { workspace, repo, ci });
       Object.assign(run, review, { state: "succeeded" });
+      if (publisher && repo.canPush) {
+        run.publishHead = approvedRefs({ ...target(repo), ...ref, attempt: 1, sha: head,
+          ciRunId: ci.runId, ciJobId: ci.jobId, workflowSha, tests: ci.tests }).head;
+      }
     } catch {
       await store.cancel(ref).catch(() => false);
       run.state = stop.aborted && !cleanupFailed ? "cancelled" : "failed";
@@ -319,7 +387,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
   }
 
   async function start(input: LiveStart) {
-    if (lifetime.aborted || active || runs.length >= 20 || !input || typeof input !== "object"
+    if (lifetime.aborted || publishing || active || runs.length >= 20 || !input || typeof input !== "object"
         || Object.keys(input).some(k => !["repoId", "path", "baseSha", "harness", "instruction", "taskId", "parentSha"].includes(k))) return;
     const { repoId, path, baseSha, harness, instruction, parentSha, taskId = randomUUID() } = input;
     const repo = repos.find(r => r.id === repoId);
@@ -362,6 +430,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
         sample: false, scenario: "direct", startedAt: Date.now(), state: "running", phase: "fetch", checks: [], approved: false,
       };
       // Transfer sole ownership only after every precondition and insert has succeeded.
+      if (previous) delete previous.publishHead;
       if (parent) reviews.delete(previous!.id);
       runs.unshift(run);
       launched = true;
@@ -395,8 +464,9 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
   async function close() {
     shutdown.abort();
     await active?.done;
+    await publishing;
     const closed = await Promise.allSettled([...reviews.keys()].map(discard));
     if (closed.some(r => r.status === "rejected")) throw Error("Workspace cleanup failed");
   }
-  return { config: structuredClone(config), getConfig, list, start, cancel, approve, close };
+  return { config: structuredClone(config), getConfig, list, start, cancel, approve, ...(publisher && { publish }), close };
 }
