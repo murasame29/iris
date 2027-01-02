@@ -2,24 +2,16 @@ package fixer
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"strings"
 
 	"github.com/murasame29/iris/controlplane/internal/diffpolicy"
-	"github.com/murasame29/iris/controlplane/internal/gitea"
 )
 
-// Fixer は controller.Fixer と同じシグネチャ。
-type Fixer interface {
-	Fix(ctx context.Context, repo, baseSHA string) (string, error)
-}
-
 // PolicyError は修正 SHA が差分ポリシーに違反した（または検査できなかった）ことを表す。
-// 内側の Fixer は push 済みの場合があるため、FixSHA を使って CI に使わない判断と記録ができる。
+// 違反した候補は Close され、push されない。
 type PolicyError struct {
 	Repo       string
 	BaseSHA    string
@@ -41,45 +33,39 @@ func (e *PolicyError) Error() string {
 
 func (e *PolicyError) Unwrap() error { return e.Err }
 
-// Guarded は内側の Fixer が返した修正 SHA の差分を検査し、違反なら SHA を返さずにエラーにする。
+// Guarded は内側の Fixer が作った候補の差分を手元の git だけで検査する。
+// 違反した候補は Close して PolicyError を返すため、内部 Git には何も送られない。
 type Guarded struct {
 	Inner  Fixer
-	Git    *gitea.Client
 	Policy diffpolicy.Policy
 }
 
-func (g *Guarded) Fix(ctx context.Context, repo, baseSHA string) (string, error) {
-	sha, err := g.Inner.Fix(ctx, repo, baseSHA)
-	if err != nil {
-		return "", err
-	}
-	perr := &PolicyError{Repo: repo, BaseSHA: baseSHA, FixSHA: sha}
-	changes, err := g.changes(ctx, repo, baseSHA, sha)
-	if err != nil {
-		perr.Err = err
-		return "", perr
-	}
-	if vs := diffpolicy.Check(g.Policy, changes); len(vs) > 0 {
-		perr.Violations = vs
-		return "", perr
-	}
-	return sha, nil
-}
-
-func (g *Guarded) changes(ctx context.Context, repo, baseSHA, fixSHA string) ([]diffpolicy.Change, error) {
-	dir, err := os.MkdirTemp("", "iris-guard-")
+func (g *Guarded) Prepare(ctx context.Context, req Request) (Candidate, error) {
+	cand, err := g.Inner.Prepare(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
-
-	remote := strings.TrimRight(g.Git.BaseURL, "/") + "/" + url.PathEscape(g.Git.Org) + "/" + url.PathEscape(repo) + ".git"
-	for _, args := range [][]string{{"init", "-q"}, {"fetch", "-q", "--depth", "1", remote, baseSHA}, {"fetch", "-q", "--depth", "1", remote, fixSHA}} {
-		if _, err := g.git(ctx, dir, args...); err != nil {
-			return nil, err
-		}
+	perr := &PolicyError{Repo: req.Repo, BaseSHA: req.BaseSHA, FixSHA: cand.SHA()}
+	changes, err := g.changes(ctx, cand.Dir(), req.BaseSHA, cand.SHA())
+	if err != nil {
+		perr.Err = err
+	} else if vs := diffpolicy.Check(g.Policy, changes); len(vs) > 0 {
+		perr.Violations = vs
+	} else {
+		return cand, nil
 	}
-	raw, err := g.git(ctx, dir, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", baseSHA, fixSHA)
+	_ = cand.Close()
+	return nil, perr
+}
+
+func (g *Guarded) changes(ctx context.Context, dir, baseSHA, fixSHA string) ([]diffpolicy.Change, error) {
+	home, err := os.MkdirTemp("", "iris-guard-home-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(home)
+
+	raw, err := localGit(ctx, dir, home, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", baseSHA, fixSHA)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +73,7 @@ func (g *Guarded) changes(ctx context.Context, repo, baseSHA, fixSHA string) ([]
 	if err != nil {
 		return nil, err
 	}
-	numstat, err := g.git(ctx, dir, "diff", "--numstat", "-z", "--no-renames", baseSHA, fixSHA)
+	numstat, err := localGit(ctx, dir, home, "diff", "--numstat", "-z", "--no-renames", baseSHA, fixSHA)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +88,7 @@ func (g *Guarded) changes(ctx context.Context, repo, baseSHA, fixSHA string) ([]
 		if c.Mode == "" || c.Symlink || c.Submodule {
 			continue
 		}
-		out, err := g.git(ctx, dir, "cat-file", "-s", fixSHA+":"+c.Path)
+		out, err := localGit(ctx, dir, home, "cat-file", "-s", fixSHA+":"+c.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -113,25 +99,24 @@ func (g *Guarded) changes(ctx context.Context, repo, baseSHA, fixSHA string) ([]
 	return changes, nil
 }
 
-// git は internal/gitea の Client.git と同じ方法でトークンを環境変数に渡す。出力からトークンは除く。
-func (g *Guarded) git(ctx context.Context, dir string, args ...string) (string, error) {
+// localGit は作業ディレクトリ内の設定とフックを使わず、ローカルの git だけを実行する。
+func localGit(ctx context.Context, dir, home string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.Git.Token))
-	cmd.Env = append(os.Environ(),
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + home,
 		"GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=http.extraHeader",
-		"GIT_CONFIG_VALUE_0=Authorization: Basic "+basic,
-	)
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=core.hooksPath",
+		"GIT_CONFIG_VALUE_0=/dev/null",
+		"GIT_CONFIG_KEY_1=core.fsmonitor",
+		"GIT_CONFIG_VALUE_1=false",
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		msg := string(out)
-		for _, s := range []string{g.Git.Token, basic} {
-			if s != "" {
-				msg = strings.ReplaceAll(msg, s, "***")
-			}
-		}
-		return "", fmt.Errorf("git %s failed: %s", args[0], msg)
+		return "", fmt.Errorf("git %s failed: %s", args[0], out)
 	}
 	return strings.TrimRight(string(out), "\n"), nil
 }
