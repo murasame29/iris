@@ -5,6 +5,8 @@ import type { ReviewRun } from "./types.ts";
 import { withDemo } from "./server.ts";
 
 const args = process.argv.slice(2);
+const flowers = args[0] === "--context";
+if (flowers && args.splice(0, 2)[1] !== "admin@flowers") throw Error("Expected --context admin@flowers");
 if (new Set(args).size !== args.length || args.some(arg => !["--kiro-included-credits", "--follow-up"].includes(arg))) {
   throw Error("Invalid options");
 }
@@ -12,10 +14,11 @@ const kiro = args.includes("--kiro-included-credits");
 const follow = args.includes("--follow-up");
 const harness = kiro ? "kiro-cli" : "ollama";
 const name = "murasame29/iris";
-const path = kiro ? "packages/harness/README.md" : "fixtures/add/add.js";
-const before = kiro ? "# 共通実行インターフェース" : "  return a - b;";
-const after = kiro ? "# ハーネスの共通実行インターフェース" : "  return a + b;";
-const instruction = kiro ? "見出しの「" + before + "」を「" + after + "」に置き換えてください。変更はこの一箇所だけにしてください。"
+const docs = flowers ? follow : kiro;
+const path = docs ? "packages/harness/README.md" : "fixtures/add/add.js";
+const before = docs ? "# 共通実行インターフェース" : "  return a - b;";
+const after = docs ? "# ハーネスの共通実行インターフェース" : "  return a + b;";
+const instruction = docs ? "見出しの「" + before + "」を「" + after + "」に置き換えてください。変更はこの一箇所だけにしてください。"
   : 'Fix the add function. Replace "a - b" with "a + b" and change nothing else.';
 
 // One opt-in request per explicit step. Never log the launch capability, raw instructions, model response or a failed page.
@@ -82,10 +85,22 @@ await withDemo(async url => {
         assert.equal(run.baseSha, parent.baseSha);
         assert.notEqual(run.headSha, parent.headSha);
       }
-      assert.equal(run.checks.length, 1);
-      const [check] = run.checks;
+      assert.equal(run.checks.length, flowers ? 2 : 1);
+      const check = run.checks.at(-1)!;
+      const count = flowers && !docs ? 4 : 2;
+      if (flowers) {
+        const first = run.checks[0];
+        assert.equal(run.runtime, "flowers");
+        assert.equal(first.sha, parent?.headSha ?? run.baseSha);
+        assert.equal(first.tests, count);
+        assert.equal(first.passed, 2);
+        assert.notEqual(first.runId, check.runId);
+        assert.equal(first.attempt, 0);
+        assert.equal(check.attempt, 1);
+        console.log(JSON.stringify({ task: run.taskId, run: run.id, before: first, after: check }));
+      }
       assert.ok(run.headSha && run.headSha !== run.baseSha && check.success && check.sha === run.headSha
-        && check.tests === 2 && check.passed === 2);
+        && check.tests === count && check.passed === count);
       stage = "diff";
       await page.locator(".range code").filter({ hasText: run.headSha.slice(0, 7) }).waitFor();
       assert.deepEqual(await page.locator(".line.removed pre").allTextContents(), [before]);
@@ -102,15 +117,15 @@ await withDemo(async url => {
     await label("編集の開始点").selectOption("base");
     await label("編集の開始点").selectOption("previous");
     if (follow) {
-      const expected = kiro ? after + "（Iris）" : "  return (a + b);";
-      await label("追加指示").fill(kiro ? "前回変更した冒頭の見出しの末尾だけに「（Iris）」を追記してください。"
+      const expected = docs ? after + "（Iris）" : "  return (a + b);";
+      await label("追加指示").fill(docs ? "前回変更した冒頭の見出しの末尾だけに「（Iris）」を追記してください。"
         : 'Put parentheses around the addition. Replace "a + b" with "(a + b)" exactly once.');
       run = await edit(expected, run);
       await capture("continued-ja");
     }
-    const [check] = run.checks;
+    const check = run.checks.at(-1)!;
     await label("言語").selectOption("en");
-    await page.getByText("Static checks passed", { exact: true }).first().waitFor();
+    await page.getByText(check.tests === 4 ? "Checks passed" : "Static checks passed", { exact: true }).first().waitFor();
     await page.locator(".tabs button").nth(1).click();
     await page.getByText(check.runId, { exact: true }).first().waitFor();
     await capture("checks-en");
@@ -134,4 +149,4 @@ await withDemo(async url => {
       passed: check.passed, localApproval: await button("View approval").isVisible() }));
   } catch { throw Error("Live browser test stopped at " + stage); }
   finally { await browser.close(); }
-}, { names: [name], kiro, signal: AbortSignal.timeout(follow ? 680_000 : 420_000) });
+}, { context: flowers ? "admin@flowers" : undefined, names: [name], kiro, signal: AbortSignal.timeout(follow ? 680_000 : 420_000) });

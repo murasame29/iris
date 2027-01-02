@@ -4,7 +4,7 @@ import {
 } from "lucide-react";
 import type { ReviewRun, Start } from "../../poc/web/types.ts";
 import { useLocale } from "./locale.tsx";
-import { CopyButton, harnesses, short } from "./review.tsx";
+import { CopyButton, flowersChecks, flowersNotice, harnesses, short } from "./review.tsx";
 
 export function Dialog({ title, close, children }: { title: string; close(): void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -65,10 +65,15 @@ export function Approval({ run, close, alert, enabled, approve }: {
   if (!last || !run.headSha) return null;
   const repo = run.repository;
   const target = repo ? repo.name + " · " + repo.branch : "iris-lab/add · main";
-  const checks = repo ? t("静的検査", "Static checks") : "CI";
-  const description = repo ? t(
-    harnesses[run.harness] + " で " + repo.path + " を編集しました。静的検査のみ実施し、テストは実行していません。",
-    harnesses[run.harness] + " edited " + repo.path + ". Only static checks ran. No tests were executed.") :
+  const flowers = run.runtime === "flowers";
+  const baseline = flowers ? run.checks.find(c => c.attempt === 0) : undefined;
+  const checks = flowers ? t("編集後", "After") + " · " + flowersChecks(t, last.tests) :
+    repo ? t("静的検査", "Static checks") : "CI";
+  const before = baseline && t("編集前", "Before") + " · " + flowersChecks(t, baseline.tests)
+    + " (" + baseline.passed + "/" + baseline.tests + t(" 件成功", " passed") + ")";
+  const description = repo ? t(harnesses[run.harness] + " で " + repo.path + " を編集しました。",
+    harnesses[run.harness] + " edited " + repo.path + ". ") + (flowers ? flowersNotice(t) :
+      t("静的検査のみ実施し、テストは実行していません。", "Only static checks ran. No tests were executed.")) :
     t("add.js で減算していた処理を加算に修正しました。", "Replaced subtraction with addition in add.js.");
   const local = run.readOnly ? t("書き込み権限がないため、ローカルで承認できません。下書きはコピーできます。GitHub に PR は作成されません。",
     "Write access is required for local approval. You can copy the draft. No pull request will be created on GitHub.") :
@@ -79,6 +84,7 @@ export function Approval({ run, close, alert, enabled, approve }: {
     + (repo ? "\n- " + t("ベース SHA", "Base SHA") + "  " + run.baseSha : "")
     + (run.continuedFrom ? "\n- " + t("引き継いだ SHA", "Continued from SHA") + "  " + run.continuedFrom : "")
     + "\n- " + t("修正 SHA", "Head SHA") + "  " + run.headSha
+    + (before && baseline ? "\n- " + before + "  " + baseline.runId : "")
     + "\n- " + checks + "  " + last.runId + " (" + last.passed + "/" + last.tests + t(" 件成功", " passed") + ")\n"
     + (repo ? "\n" + local + "\n" : "");
   return <Dialog title={repo ? t("変更の確認", "Review changes") : t("Draft PR の確認", "Review draft PR")} close={close}>
@@ -87,6 +93,7 @@ export function Approval({ run, close, alert, enabled, approve }: {
       <p>{description}</p>
       <code><GitBranch />{target}</code>
       <code><GitCommitHorizontal />{short(run.baseSha)} → {short(run.headSha)}</code>
+      {before && <span className="subtle">{before}</span>}
       <span className="plus"><CircleCheck />{last.passed}/{last.tests} {t("件成功", "passed")} · {checks} {short(last.runId)}</span>
       <details><summary>{repo ? t("SHA と検査 ID をすべて表示", "Show full SHAs and check ID") : t("SHA と CI ID をすべて表示", "Show full SHAs and CI ID")}</summary>
         <dl><dt>{t("ベース SHA", "Base SHA")}</dt><dd>{run.baseSha}</dd>

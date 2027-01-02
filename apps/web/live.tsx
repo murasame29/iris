@@ -1,8 +1,8 @@
 import { useId, useState } from "react";
-import { ArrowUp, ChevronDown, FileCode2, FolderGit2, GitBranch, Terminal } from "lucide-react";
+import { ArrowUp, Box, ChevronDown, FileCode2, FolderGit2, GitBranch, Terminal } from "lucide-react";
 import type { LiveConfig, LiveStart, ReviewRun } from "../../poc/web/types.ts";
 import { useLocale } from "./locale.tsx";
-import { harnesses, short } from "./review.tsx";
+import { flowersNotice, harnesses, short } from "./review.tsx";
 
 export function LiveComposer({ config, run, busy, submit, onRepository }: {
   config: LiveConfig; run?: ReviewRun; busy: boolean; submit(input: LiveStart): Promise<boolean>;
@@ -25,6 +25,8 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
   const available = !!repo && !!path && repo.files.includes(path) && repo.sha === baseSha;
   const name = run ? t("再実行", "Run again") : t("タスクを開始", "Start task");
   const kiro = model === "kiro-cli";
+  const flowers = config.runtime === "flowers";
+  const addition = repo?.name.toLowerCase() === "murasame29/iris" && path === "fixtures/add/add.js";
 
   return <form className="live-form" onSubmit={async e => {
     e.preventDefault();
@@ -42,6 +44,10 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
         <small>{t("元のファイルから再実行", "Restart from the original file")} · {short(run.baseSha)}</small>}
       <code className="live-target" title={path}>{path}</code>
     </div> : <>
+      {flowers && <div className="flowers-info">
+        <strong><Box />flowers · Agent Sandbox</strong>
+        {flowersNotice(t)} {t("GitHub への書き込みはありません。", "Nothing is written to GitHub.")}
+      </div>}
       <div className="live-fields">
         <label>{t("リポジトリ", "Repository")}
           <span className="choice"><FolderGit2 /><select aria-label={t("リポジトリ", "Repository")} value={repoId ?? ""}
@@ -63,6 +69,11 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
         </label>
       </div>
       {repo && <small className="live-base" title={repo.sha}><GitBranch />{repo.branch} · {short(repo.sha)}</small>}
+      {flowers && available && <small className="flowers-plan" aria-live="polite">{addition ?
+        t("静的検査 2 件に加え、既知の実装に限り加算試験 2 件を行います。",
+          "Two static checks, plus two addition tests for recognized implementations only.") :
+        t("静的検査 2 件を行います。リポジトリのコードは実行しません。",
+          "Two static checks. No repository code will run.")}</small>}
     </>}
     {!available && <p role="alert">{t("このファイルは現在選択できません。リポジトリと起動設定を確認してください。",
       "This file is unavailable. Check the repository and server settings.")}</p>}
@@ -89,22 +100,29 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
         "The entire file, including the previous edit, and your instructions will be sent to Kiro and use credits.") :
         t("公開ファイルの全文と指示を Kiro に送信し、クレジットを消費します。",
           "The entire public file and your instructions will be sent to Kiro and use credits.")}</strong>}
-      {model === "ollama" && t("ローカルの Ollama で編集します。", "Edits run locally with Ollama. ")}
+      {flowers && run && <span>{t("flowers の編集用 Sandbox にファイルと指示を渡し、別の Sandbox で検査します。認証情報は管理端末で保持します。",
+        "One flowers Sandbox receives the file and instructions. Another checks the edit. Credentials stay on the management host.")}</span>}
+      {model === "ollama" && (flowers ? t("管理端末で Ollama を呼び出します。", "The management host calls Ollama. ") :
+        t("ローカルの Ollama で編集します。", "Edits run locally with Ollama. "))}
       {t("秘密情報は入力しないでください。モデルは自動で切り替わりません。",
         "Do not enter secrets. Models never switch automatically.")}
     </small>
   </form>;
 }
 
-export function LiveHelp() {
+export function LiveHelp({ flowers }: { flowers: boolean }) {
   const { t } = useLocale();
   return <>
-    <p>{t("GitHub の公開リポジトリから選んだファイルを、指定したモデルで編集します。確認するのは静的検査と差分だけです。リポジトリのコードやテストは実行しません。",
-      "The selected model edits one file from a public GitHub repository. Iris shows the diff and static checks only. It does not run the repository’s code or tests.")}</p>
+    {flowers ? <>
+      <p>{flowersNotice(t)}</p>
+      <p>{t("通常は静的検査 2 件を行います。murasame29/iris の fixtures/add/add.js で既知の実装に一致する場合だけ、加算試験 2 件を追加します。リポジトリ全体のテストは実行しません。",
+        "Iris runs two static checks. Only recognized implementations of fixtures/add/add.js in murasame29/iris also get two addition tests. The full repository test suite does not run.")}</p>
+    </> : <p>{t("GitHub の公開リポジトリから選んだファイルを、指定したモデルで編集します。確認するのは静的検査と差分だけです。リポジトリのコードやテストは実行しません。",
+      "The selected model edits one file from a public GitHub repository. Iris shows the diff and static checks only. It does not run the repository’s code or tests.")}</p>}
     <p>{t("Ollama はローカルで動作します。Kiro CLI を選ぶと公開ファイルの全文と指示を Kiro に送信し、クレジットを消費します。秘密情報は入力しないでください。モデルは自動で切り替わりません。",
       "Ollama runs locally. Kiro CLI sends the entire public file and your instructions to Kiro and uses credits. Do not enter secrets. Models never switch automatically.")}</p>
-    <p>{t("追加指示は各タスクの最新の実行から送れます。静的検査に合格した未承認の変更があれば、既定でその変更を引き継ぎます。元のファイルからやり直すこともできます。引き継いだ変更はモデルに送るファイルに含まれます。",
-      "Send follow-ups from the latest run of a task. By default, they build on the last unapproved edit that passed static checks. You can also restart from the original file. The selected model receives the file with any edits you carry forward.")}</p>
+    <p>{t("追加指示は各タスクの最新の実行から送れます。最新の変更が検査に合格し、まだ承認されていなければ、既定でその変更を引き継ぎます。元のファイルからやり直すこともできます。引き継いだ変更はモデルに送るファイルに含まれます。",
+      "Send follow-ups from the latest run of a task. If the latest edit passed its checks and is still unapproved, the follow-up builds on it by default. You can also restart from the original file. The selected model receives the file with any edits you carry forward.")}</p>
     <p>{t("下書きと承認はローカルのみで、GitHub への書き込みや PR の作成はありません。書き込み権限がない場合は、差分の確認と下書きのコピーができますが、承認はできません。",
       "Drafts and approvals stay local. Iris never pushes changes or opens a pull request on GitHub. Without write access you can review the diff and copy the draft, but cannot approve it.")}</p>
   </>;

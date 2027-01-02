@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ChevronDown, CircleHelp, GitBranch, Languages, Laptop, Menu, Moon, PanelLeft, Plus, Search, Square, Sun, X,
+  Box, ChevronDown, CircleHelp, GitBranch, Languages, Laptop, Menu, Moon, PanelLeft, Plus, Search, Square, Sun, X,
 } from "lucide-react";
 import type { Config, ReviewRun } from "../../poc/web/types.ts";
 import { LocaleProvider, useLocale, type Locale } from "./locale.tsx";
@@ -72,6 +72,8 @@ function Launch() {
 
 function App({ config, expired }: { config: Config; expired(): void }) {
   const live = config.mode === "github" ? config : undefined;
+  const flowers = live?.runtime === "flowers";
+  const RuntimeIcon = flowers ? Box : Laptop;
   const [repoId, setRepoId] = useState(live?.repositories[0]?.id);
   const [loaded, setLoaded] = useState(false);
   const { t, title, locale, setLocale } = useLocale();
@@ -235,8 +237,8 @@ function App({ config, expired }: { config: Config; expired(): void }) {
       </button>)}
       {!shown.length && search && <p>{t("該当するタスクがありません", "No matching tasks")}</p>}</div>
       <button className="about" onClick={() => { setMenu(false); setDialog("help"); }}>
-        <Laptop /><div>{live ? t("GitHub 公開リポジトリ", "Public GitHub repo") : t("ローカル検証", "Local session")}
-          <small>{live ? t("ローカルでレビュー", "Local review") : t("モデル未接続", "No model connected")}</small></div><CircleHelp /></button>
+        <RuntimeIcon /><div>{flowers ? "flowers" : live ? t("GitHub 公開リポジトリ", "Public GitHub repo") : t("ローカル検証", "Local session")}
+          <small>{flowers ? "Agent Sandbox" : live ? t("ローカルでレビュー", "Local review") : t("モデル未接続", "No model connected")}</small></div><CircleHelp /></button>
     </nav>}
     <main inert={narrow && menu}>
       <div className="top">
@@ -245,7 +247,8 @@ function App({ config, expired }: { config: Config; expired(): void }) {
         <span className="repo" title={repo?.name}>{owner}{project && <> <span>/</span> <strong>{project}</strong></>}</span>
         {(!live || repo) && <span className="branch" title={repo?.branch}><GitBranch /><span>{repo?.branch ?? "main"}</span></span>}
         <div className="grow" />
-        <button className="mode" onClick={() => setDialog("help")}><Laptop />{live ? t("静的検査のみ", "Static checks only") : t("固定課題", "Local fixture")}</button>
+        <button className="mode" onClick={() => setDialog("help")}><RuntimeIcon />
+          {flowers ? "flowers · Agent Sandbox" : live ? t("静的検査のみ", "Static checks only") : t("固定課題", "Local fixture")}</button>
         <span className="separator" />
         <label className="language"><Languages />
           <select aria-label={t("言語", "Language")} value={locale} onChange={e => setLocale(e.target.value as Locale)}>
@@ -260,8 +263,8 @@ function App({ config, expired }: { config: Config; expired(): void }) {
       {!run && live ? <div className="live-start">
         {loaded ? <section>
           <h1>{t("新しいタスク", "New task")}</h1>
-          <p>{t("公開ファイルをモデルで編集し、差分と静的検査の結果を確認します。GitHub への書き込みはありません。",
-            "Edit a public file with a model and review the diff and static checks. Nothing is written to GitHub.")}</p>
+          {!flowers && <p>{t("公開ファイルをモデルで編集し、差分と静的検査の結果を確認します。GitHub への書き込みはありません。",
+            "Edit a public file with a model and review the diff and static checks. Nothing is written to GitHub.")}</p>}
           <LiveComposer config={live} onRepository={setRepoId} busy={blocked} submit={input => send("", input)} />
         </section> : !offline && <p role="status">{t("リポジトリを確認中…", "Checking repository access…")}</p>}
       </div> : !run ? <div className="empty"><p>{t("ローカル検証の準備中です。", "Preparing your local session…")}</p>
@@ -295,9 +298,9 @@ function App({ config, expired }: { config: Config; expired(): void }) {
         <Composer create initial="codex-acp" busy={blocked} submit={input => send("", input)} />}
       {alert && <p role="alert">{alert}</p>}
     </Dialog>}
-    {dialog === "help" && <Dialog title={live ? t("GitHub の編集について", "Editing GitHub files") :
+    {dialog === "help" && <Dialog title={flowers ? "flowers · Agent Sandbox" : live ? t("GitHub の編集について", "Editing GitHub files") :
       t("ローカル検証について", "About this local session")} close={close}>
-      {live ? <LiveHelp /> : <>
+      {live ? <LiveHelp flowers={flowers} /> : <>
       <p>{t("add.js の加算バグを直す固定課題です。どのハーネスを選んでも、同じ固定の修正案を使います。モデルや GitHub には接続しません。",
         "This fixture fixes an addition bug in add.js. All three harnesses use the same preset edit. No model or GitHub connection is used.")}</p>
       <p>{t("「再修正あり」では一度誤った修正を行い、次の修正でテストが成功します。差分は Git から復元し、テストは通信を遮断した Docker で実行します。",
