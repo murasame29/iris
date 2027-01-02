@@ -96,6 +96,8 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
       </div>
     </div>
     <small id={caution} className="live-caution" aria-live="polite">
+      {config.persistent && <span>{t("指示、差分、検査結果、承認記録は flowers の PostgreSQL に保存されます。",
+        "Instructions, diffs, checks and approval records are saved in PostgreSQL on flowers.")}</span>}
       {kiro && <strong>{parentSha ? t("前回の変更を含むファイルの全文と指示を Kiro に送信し、クレジットを消費します。",
         "The entire file, including the previous edit, and your instructions will be sent to Kiro and use credits.") :
         t("公開ファイルの全文と指示を Kiro に送信し、クレジットを消費します。",
@@ -110,7 +112,7 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
   </form>;
 }
 
-export function LiveHelp({ flowers }: { flowers: boolean }) {
+export function LiveHelp({ flowers, persistent }: { flowers: boolean; persistent?: boolean }) {
   const { t } = useLocale();
   return <>
     {flowers ? <>
@@ -123,7 +125,9 @@ export function LiveHelp({ flowers }: { flowers: boolean }) {
       "Ollama runs locally. Kiro CLI sends the entire public file and your instructions to Kiro and uses credits. Do not enter secrets. Models never switch automatically.")}</p>
     <p>{t("追加指示は各タスクの最新の実行から送れます。最新の変更が検査に合格し、まだ承認されていなければ、既定でその変更を引き継ぎます。元のファイルからやり直すこともできます。引き継いだ変更はモデルに送るファイルに含まれます。",
       "Send follow-ups from the latest run of a task. If the latest edit passed its checks and is still unapproved, the follow-up builds on it by default. You can also restart from the original file. The selected model receives the file with any edits you carry forward.")}</p>
+    {persistent ? <p>{t("指示、差分、検査結果、承認記録は flowers に残ります。再起動後は同じ利用者とリポジトリ、ブランチ、ベース SHA で成功した直近 20 件を閲覧できます。GitHub への書き込みはありません。",
+      "Instructions, diffs, checks and approvals persist on flowers. On restart you can view the last 20 successful runs for the same user, repository, branch and base SHA. Nothing is written to GitHub.")}</p> :
     <p>{t("下書きと承認はローカルのみで、GitHub への書き込みや PR の作成はありません。書き込み権限がない場合は、差分の確認と下書きのコピーができますが、承認はできません。",
-      "Drafts and approvals stay local. Iris never pushes changes or opens a pull request on GitHub. Without write access you can review the diff and copy the draft, but cannot approve it.")}</p>
+      "Drafts and approvals stay local. Iris never pushes changes or opens a pull request on GitHub. Without write access you can review the diff and copy the draft, but cannot approve it.")}</p>}
   </>;
 }

@@ -285,10 +285,11 @@ export function Conversation({ run, first, latest, inspect }: {
         <p>{t("加算関数が引き算をしていたため、", "The function was subtracting. I changed ")}
           <code>a - b</code>{t(" を ", " to ")}<code>a + b</code>
           {t(" に変更しました。テストは " + last.tests + " 件すべて成功しました。", last.tests === 2 ? ". Both tests passed." : ". All " + last.tests + " tests passed.")}</p>}
-        {run.readOnly ? <p className="subtle">{t("書き込み権限がないため、ローカルで承認できません。差分の確認と下書きのコピーは可能です。",
-          "Without write access you can review the diff and copy the draft, but cannot approve it locally.")}</p> :
+        {run.archived ? null : run.readOnly ? <p className="subtle">{t("書き込み権限がないため、承認できません。差分の確認と下書きのコピーは可能です。",
+          "Without write access you can review the diff and copy the draft, but cannot approve it.")}</p> :
           !latest && !run.approved && <p className="subtle">{t("承認できるのは最新の実行だけです。", "Only the latest run can be approved.")}</p>}
-        {run.approved && <p className="plus"><ClipboardCheck />{t("ローカルで承認しました。", "Approved locally.")}</p>}
+        {run.approved && <p className="plus"><ClipboardCheck />{run.persistent ?
+          t("承認記録を flowers に保存しました。", "Approval recorded on flowers.") : t("ローカルで承認しました。", "Approved locally.")}</p>}
       </> : repo && run.state !== "running" ? <p><LiveMessage run={run} /></p> :
         run.state === "failed" ? <p>{t("検証を完了できませんでした。Docker の状態を確認してください。",
         "The run failed. Check that Docker is running and both images are available.")}</p> :

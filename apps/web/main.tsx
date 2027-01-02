@@ -129,7 +129,8 @@ function App({ config, expired }: { config: Config; expired(): void }) {
   const [owner, project] = (repo?.name ?? (live ? "GitHub/" : "iris-lab/add")).split("/");
   const history = runs.filter(r => r.taskId === run?.taskId);
   const latest = history[0]?.id === run?.id;
-  const blocked = !loaded || busy || offline || runs.some(r => r.state === "running") || runs.length >= 20;
+  const full = runs.filter(r => !r.archived).length >= 20;
+  const blocked = !loaded || busy || offline || runs.some(r => r.state === "running") || full;
   const last = run?.checks.at(-1);
   const close = () => { setDialog(undefined); setError(false); };
   const openNew = () => {
@@ -258,7 +259,7 @@ function App({ config, expired }: { config: Config; expired(): void }) {
           {theme === "dark" ? <Sun /> : <Moon />}</button>
       </div>
       {alert && !dialog && <p role="alert">{alert}</p>}
-      {runs.length >= 20 && <p role="alert">{t("実行上限の 20 件に達しました。検証を続けるにはサーバーを再起動してください。",
+      {full && <p role="alert">{t("実行上限の 20 件に達しました。検証を続けるにはサーバーを再起動してください。",
         "You reached the 20-run limit. Restart the local server to start a new session.")}</p>}
       {!run && live ? <div className="live-start">
         {loaded ? <section>
@@ -279,7 +280,10 @@ function App({ config, expired }: { config: Config; expired(): void }) {
                   {t("実行", "Run")} #{history.length - history.indexOf(run)} <ChevronDown /></button>}
             </header>
             <Conversation run={run} key={run.id} first={history.at(-1)?.id === run.id} latest={latest} inspect={inspect} />
-            {live && !latest ? <div className="past-run">
+            {run.archived ? <div className="past-run">
+              <small>{t("保存済みの履歴です。編集するには新しいタスクを開始してください。",
+                "This saved run is read-only. Start a new task to make changes.")}</small>
+            </div> : live && !latest ? <div className="past-run">
               <small>{t("追加指示はこのタスクの最新の実行から送れます。",
                 "Send follow-ups from the latest run of this task.")}</small>
               <button className="secondary" onClick={() => choose(history[0].id)}>
@@ -300,7 +304,7 @@ function App({ config, expired }: { config: Config; expired(): void }) {
     </Dialog>}
     {dialog === "help" && <Dialog title={flowers ? "flowers · Agent Sandbox" : live ? t("GitHub の編集について", "Editing GitHub files") :
       t("ローカル検証について", "About this local session")} close={close}>
-      {live ? <LiveHelp flowers={flowers} /> : <>
+      {live ? <LiveHelp flowers={flowers} persistent={live.persistent} /> : <>
       <p>{t("add.js の加算バグを直す固定課題です。どのハーネスを選んでも、同じ固定の修正案を使います。モデルや GitHub には接続しません。",
         "This fixture fixes an addition bug in add.js. All three harnesses use the same preset edit. No model or GitHub connection is used.")}</p>
       <p>{t("「再修正あり」では一度誤った修正を行い、次の修正でテストが成功します。差分は Git から復元し、テストは通信を遮断した Docker で実行します。",

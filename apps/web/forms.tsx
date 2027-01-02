@@ -75,7 +75,13 @@ export function Approval({ run, close, alert, enabled, approve }: {
     harnesses[run.harness] + " edited " + repo.path + ". ") + (flowers ? flowersNotice(t) :
       t("静的検査のみ実施し、テストは実行していません。", "Only static checks ran. No tests were executed.")) :
     t("add.js で減算していた処理を加算に修正しました。", "Replaced subtraction with addition in add.js.");
-  const local = run.readOnly ? t("書き込み権限がないため、ローカルで承認できません。下書きはコピーできます。GitHub に PR は作成されません。",
+  const local = run.archived ? t("保存済みの履歴です。下書きをコピーできます。再承認はできません。",
+    "This saved run is read-only. You can copy the draft but cannot approve it again.") :
+    run.persistent ? (run.readOnly ? t("書き込み権限がないため承認できません。下書きはコピーできます。",
+      "Without write access you can copy the draft but cannot approve it.") :
+      t("承認記録は flowers に保存されます。GitHub に PR は作成されません。",
+        "Iris records your approval on flowers. No pull request will be created on GitHub.")) :
+    run.readOnly ? t("書き込み権限がないため、ローカルで承認できません。下書きはコピーできます。GitHub に PR は作成されません。",
     "Write access is required for local approval. You can copy the draft. No pull request will be created on GitHub.") :
     t("承認はこの端末の検証用です。GitHub に PR は作成されません。",
     "Approval is local to this session. No pull request will be created on GitHub.");
@@ -106,7 +112,7 @@ export function Approval({ run, close, alert, enabled, approve }: {
     {alert && <p role="alert">{alert}</p>}
     <footer><CopyButton label={t("下書きをコピー", "Copy draft")} value={markdown} /><div className="grow" />
       {run.approved ? <span className="plus"><CircleCheck />{t("承認済み", "Approved")}</span> :
-        <button className="primary" disabled={!enabled || run.readOnly} onClick={approve}><Check />{t("ローカルで承認", "Approve locally")}</button>}
+        <button className="primary" disabled={!enabled || run.readOnly} onClick={approve}><Check />{run.persistent ? t("Iris で承認", "Approve in Iris") : t("ローカルで承認", "Approve locally")}</button>}
     </footer>
   </Dialog>;
 }

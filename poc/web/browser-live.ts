@@ -5,8 +5,10 @@ import type { ReviewRun } from "./types.ts";
 import { withDemo } from "./server.ts";
 
 const args = process.argv.slice(2);
+const persistent = args[0] === "--persistent";
+if (persistent) args.shift();
 const flowers = args[0] === "--context";
-if (flowers && args.splice(0, 2)[1] !== "admin@flowers") throw Error("Expected --context admin@flowers");
+if ((persistent && !flowers) || (flowers && args.splice(0, 2)[1] !== "admin@flowers")) throw Error("Expected --context admin@flowers");
 if (new Set(args).size !== args.length || args.some(arg => !["--kiro-included-credits", "--follow-up"].includes(arg))) {
   throw Error("Invalid options");
 }
@@ -47,6 +49,14 @@ await withDemo(async url => {
       await page.screenshot({ path: dir + "/" + name + ".png", animations: "disabled" });
     }
     await page.goto(url);
+    if (persistent) {
+      await page.locator(".live-start form, .workspace").first().waitFor();
+      if (await page.locator(".workspace").count()) {
+        await page.locator(".past-run").waitFor();
+        assert.equal(await label("追加指示").count(), 0);
+        await button("新しいタスク").click();
+      }
+    }
     await label("リポジトリ").selectOption({ label: name });
     assert.equal(new URL(page.url()).hash, "");
     await label("ファイル").selectOption(path);
@@ -61,7 +71,7 @@ await withDemo(async url => {
         if (res.url() !== origin + "/api/runs" || res.request().method() !== "GET") return false;
         if (!res.ok()) return true;
         const runs = await res.json() as ReviewRun[];
-        return !!runs[0] && runs[0].id !== parent?.id && runs[0].state !== "running";
+        return !!runs[0] && !runs[0].archived && runs[0].id !== parent?.id && runs[0].state !== "running";
       }, { timeout: 300_000 });
       void finished.catch(() => {});
       const submitted = page.waitForResponse(res => res.url() === origin + "/api/runs" && res.request().method() === "POST");
@@ -76,6 +86,7 @@ await withDemo(async url => {
       const [run] = await response.json() as ReviewRun[];
       if (run.failure) stage = run.failure;
       assert.equal(run.state, "succeeded");
+      assert.equal(!!run.persistent, persistent);
       assert.equal(run.harness, harness);
       assert.equal(run.repository?.name, name);
       assert.equal(run.repository?.path, path);
@@ -137,8 +148,8 @@ await withDemo(async url => {
     await button("Review changes").click();
     await page.locator("dialog summary").click();
     assert.deepEqual(await page.locator("dialog dd").allTextContents(), [run.baseSha, ...(run.continuedFrom ? [run.continuedFrom] : []), run.headSha, check.runId]);
-    // This smoke test never calls a remote write API. Approval is local to the disposable database.
-    const approve = button("Approve locally");
+    // This smoke test never calls a remote write API. Approval is recorded in the selected database only.
+    const approve = button(persistent ? "Approve in Iris" : "Approve locally");
     assert.equal(await approve.isEnabled(), !run.readOnly);
     if (!run.readOnly) {
       await approve.click();
@@ -147,6 +158,9 @@ await withDemo(async url => {
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ harness, path, base: run.baseSha, parent: run.continuedFrom, revision: run.headSha, check: check.runId,
       passed: check.passed, localApproval: await button("View approval").isVisible() }));
-  } catch { throw Error("Live browser test stopped at " + stage); }
+  } catch {
+    if (persistent) console.error("Live browser test stopped at " + stage);
+    throw Error("Live browser test stopped at " + stage);
+  }
   finally { await browser.close(); }
-}, { context: flowers ? "admin@flowers" : undefined, names: [name], kiro, signal: AbortSignal.timeout(follow ? 680_000 : 420_000) });
+}, { persistent, context: flowers ? "admin@flowers" : undefined, names: [name], kiro, signal: AbortSignal.timeout(follow ? 680_000 : 420_000) });
