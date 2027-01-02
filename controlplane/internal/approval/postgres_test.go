@@ -106,3 +106,32 @@ func TestRevokeAndExpire(t *testing.T) {
 	_, err = s.Get(ctx, a.ID)
 	unavailable(t, err)
 }
+
+func TestReserveAcrossPools(t *testing.T) {
+	ctx, s, other := t.Context(), storeForTest(t), storeForTest(t)
+	for _, revoke := range []bool{false, true} {
+		a := example()
+		if err := s.Create(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		stale, err := other.Get(ctx, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		consume, err := s.Reserve(ctx, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = other.Reserve(ctx, stale)
+		unavailable(t, err)
+		unavailable(t, other.Consume(ctx, stale))
+		if revoke {
+			if err := other.Revoke(ctx, a.ID, a.OwnerID); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := consume(ctx); err != nil {
+			t.Fatal(err)
+		}
+		unavailable(t, consume(ctx))
+	}
+}

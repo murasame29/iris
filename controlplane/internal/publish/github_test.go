@@ -1,7 +1,9 @@
 package publish
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -15,18 +17,31 @@ import (
 const (
 	testToken = "TEST-ONLY-NOT-A-CREDENTIAL"
 	testURL   = "https://github.com/test-org/example/pull/17"
-	testHead  = "iris/948b71666741c821f88f220673016ee27f83749331f082e75f79bf7be2e85199"
 )
 
 type githubStub struct {
-	client                     GitHub
-	requests, branches, drafts atomic.Int32
-	consumed                   atomic.Bool
+	client                          GitHub
+	requests, branches, drafts      atomic.Int32
+	consumed, transferred, verified atomic.Bool
+	transfer                        func(context.Context, string, approval.Approval, string) error
 }
 
 func fakeGitHub(t *testing.T, a approval.Approval, fault string) *githubStub {
 	t.Helper()
 	g := &githubStub{}
+	testHead := branchName(a)
+	g.transfer = func(ctx context.Context, token string, in approval.Approval, head string) error {
+		if !g.consumed.Load() || g.branches.Load() != 1 || g.drafts.Load() != 0 || g.transferred.Swap(true) {
+			t.Error("unexpected transfer order or count")
+		}
+		if token != testToken || in.ID != a.ID || in.Repository != a.Repository || in.BaseSHA != a.BaseSHA || in.HeadSHA != a.HeadSHA || head != testHead {
+			t.Error("transfer does not match approval")
+		}
+		if fault == "transfer failure" {
+			return errors.New("transfer failed: " + testToken)
+		}
+		return ctx.Err()
+	}
 	root := "/repos/" + a.Repository
 	refs := root + "/git/ref/heads/"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,16 +108,16 @@ func fakeGitHub(t *testing.T, a approval.Approval, fault string) *githubStub {
 				reply(201, reference(testHead, a.BaseSHA))
 			}
 		case "GET " + refs + testHead:
-			// 別経路で承認済みの修正が届いた状態と、未転送の状態を模擬する。
-			sha := a.HeadSHA
-			if fault == "no transfer" {
-				sha = a.BaseSHA
+			sha := a.BaseSHA
+			if g.transferred.Load() && fault != "no transfer" {
+				sha = a.HeadSHA
+				g.verified.Store(true)
 			}
 			reply(200, reference(testHead, sha))
 		case "POST " + root + "/pulls":
 			g.drafts.Add(1)
-			if !created {
-				t.Error("draft attempted before branch creation")
+			if !created || !g.verified.Load() {
+				t.Error("draft attempted before checking the transferred head")
 			}
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil ||

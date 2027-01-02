@@ -19,3 +19,5 @@ CREATE TABLE IF NOT EXISTS iris_approvals (
   revoked_at timestamptz,
   CHECK (consumed_at IS NULL OR revoked_at IS NULL)
 );
+
+ALTER TABLE iris_approvals ADD COLUMN IF NOT EXISTS reserved_at timestamptz;

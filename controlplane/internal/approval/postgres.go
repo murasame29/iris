@@ -84,13 +84,27 @@ func scan(row pgx.Row) (Approval, error) {
 }
 
 func (s *Store) Get(ctx context.Context, id string) (Approval, error) {
-	return scan(s.pool.QueryRow(ctx, readActive, id))
+	return scan(s.pool.QueryRow(ctx, readActive+" AND reserved_at IS NULL", id))
 }
 
-// Consume は照合済みの承認とロック後の記録を比較し、コミット成功時だけ提出を許可する。
+// Reserve は再照会の前に承認を確保する。取消に失敗しても、返した関数以外からは消費できない。
+func (s *Store) Reserve(ctx context.Context, expected Approval) (func(context.Context) error, error) {
+	err := requireOne(s.pool.Exec(ctx, `UPDATE iris_approvals SET reserved_at = clock_timestamp()
+        WHERE `+active+` AND owner_id = $2 AND reserved_at IS NULL`, expected.ID, expected.OwnerID))
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error { return s.consume(ctx, expected, true) }, nil
+}
+
+// Consume は確保されていない承認だけを消費する。
 func (s *Store) Consume(ctx context.Context, expected Approval) error {
+	return s.consume(ctx, expected, false)
+}
+
+func (s *Store) consume(ctx context.Context, expected Approval, reserved bool) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		current, err := scan(tx.QueryRow(ctx, readActive+" FOR UPDATE", expected.ID))
+		current, err := scan(tx.QueryRow(ctx, readActive+" AND (reserved_at IS NOT NULL) = $2 FOR UPDATE", expected.ID, reserved))
 		if err != nil {
 			return err
 		}

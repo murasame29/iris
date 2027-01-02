@@ -12,22 +12,28 @@ import (
 	"github.com/murasame29/iris/controlplane/internal/approval"
 )
 
+const approvalTimeout = 5 * time.Second
+
 type Approvals interface {
 	Get(context.Context, string) (approval.Approval, error)
-	Consume(context.Context, approval.Approval) error
+	Reserve(context.Context, approval.Approval) (func(context.Context) error, error)
 	Revoke(context.Context, string, string) error
 }
 
+// Transfer は新規作成した head が BaseSHA の場合だけ、本人の権限で HeadSHA に進める。
+type Transfer func(ctx context.Context, token string, a approval.Approval, head string) error
+
 type Deps struct {
+	Transfer  Transfer
 	Approvals Approvals
 	GitHub    GitHub
 	Current   func(context.Context, approval.Approval) (Review, error)
 }
 
-// TypeScript 版と同じく、同じ試行・修正の再承認ではブランチ名を変えない。
+// ID の連続したドットは Git の ref に使えない。置換前の ID もハッシュに含める。
 func branchName(a approval.Approval) string {
-	key, _ := json.Marshal([]any{a.OwnerID, a.RepositoryID, a.RunID, a.Attempt, a.HeadSHA})
-	return fmt.Sprintf("iris/%x", sha256.Sum256(key))
+	key, _ := json.Marshal([]any{a.ID, a.OwnerID, a.RepositoryID, a.RunID, a.Attempt, a.HeadSHA})
+	return fmt.Sprintf("iris/%s-%x", strings.ReplaceAll(a.ID, ".", "-"), sha256.Sum256(key))
 }
 
 func (d Deps) confirm(ctx context.Context, token string, a approval.Approval, actor user, head string) error {
@@ -48,7 +54,6 @@ func (d Deps) confirm(ctx context.Context, token string, a approval.Approval, ac
 		return BaseChanged
 	}
 	if head != "" {
-		// 修正コミットの転送は未実装。ベースのままのブランチでは提出できない。
 		sha, err := d.GitHub.readRef(ctx, token, a.Repository, head)
 		if err != nil {
 			return err
@@ -71,7 +76,7 @@ func (d Deps) confirm(ctx context.Context, token string, a approval.Approval, ac
 func Publish(ctx context.Context, deps Deps, approvalID, token string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
-	if deps.Approvals == nil || deps.Current == nil || token == "" || strings.ContainsAny(token, " \r\n\t") {
+	if deps.Approvals == nil || deps.Current == nil || deps.Transfer == nil || token == "" || strings.ContainsAny(token, " \r\n\t") {
 		return "", errors.New("missing publish dependencies or invalid token")
 	}
 	a, err := deps.Approvals.Get(ctx, approvalID)
@@ -86,15 +91,31 @@ func Publish(ctx context.Context, deps Deps, approvalID, token string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if err := deps.confirm(ctx, token, a, actor, ""); err != nil {
-		// 本人確認後に提出条件が崩れたら、権限が戻っても再承認を求める。
-		return "", errors.Join(err, deps.Approvals.Revoke(ctx, a.ID, a.OwnerID))
+	// 本人確認直後の切断でも、再利用の禁止と取消はリクエストから独立して行う。
+	detached := context.WithoutCancel(ctx)
+	reserveCtx, stopReserve := context.WithTimeout(detached, approvalTimeout)
+	consume, err := deps.Approvals.Reserve(reserveCtx, a)
+	stopReserve()
+	if err != nil {
+		return "", err
 	}
-	if err := deps.Approvals.Consume(ctx, a); err != nil {
+	if err = deps.confirm(ctx, token, a, actor, ""); err == nil {
+		err = consume(ctx)
+	}
+	if err != nil {
+		revokeCtx, stop := context.WithTimeout(detached, approvalTimeout)
+		defer stop()
+		if revokeErr := deps.Approvals.Revoke(revokeCtx, a.ID, a.OwnerID); revokeErr != nil {
+			return "", errors.Join(err, fmt.Errorf("revoke approval: %w", revokeErr))
+		}
 		return "", err
 	}
 	if err := deps.GitHub.createBranch(ctx, token, a, head); err != nil {
 		return "", fmt.Errorf("create branch: %w", err)
+	}
+	if err := deps.Transfer(ctx, token, a, head); err != nil {
+		// 転送ツールのエラーには認証情報が含まれ得る。
+		return "", errors.New("branch created, commit transfer failed")
 	}
 	if err := deps.confirm(ctx, token, a, actor, head); err != nil {
 		return "", fmt.Errorf("branch created, draft withheld: %w", err)
