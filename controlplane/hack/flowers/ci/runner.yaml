@@ -1,0 +1,77 @@
+# 使い捨ての Runner。1 つのジョブだけを実行して終了する。固定サンプル専用 (host モード)。
+# GITEA_IP は Gitea Pod の IP に置き換える。名前解決を使わないので DNS への通信は許可しない。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iris-runner
+spec:
+  podSelector:
+    matchLabels: {app: iris-runner}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: {app: gitea}
+      ports:
+        - {protocol: TCP, port: 3000}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: RUNNER_NAME
+  labels: {app: iris-runner}
+spec:
+  enableServiceLinks: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 900
+  automountServiceAccountToken: false
+  hostAliases:
+    - ip: GITEA_IP
+      hostnames: [gitea]
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile: {type: RuntimeDefault}
+  initContainers:
+    - name: register
+      image: docker.io/gitea/runner:6.2.1
+      imagePullPolicy: IfNotPresent
+      securityContext: &restricted
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      workingDir: /work
+      command: ["/bin/sh", "-ec"]
+      args:
+        - |
+          for i in $(seq 1 15); do
+            if wget -q -T 2 -O /dev/null http://gitea:3000/api/healthz; then break; fi
+            sleep 1
+          done
+          wget -q -T 3 -O /dev/null http://gitea:3000/api/healthz
+          cp /usr/local/bin/gitea-runner /work/runner
+          exec ./runner register --instance http://gitea:3000/ --no-interactive \
+            --ephemeral --labels iris:host --name "$HOSTNAME" --token-file /auth/token
+      volumeMounts:
+        - {name: registration, mountPath: /auth, readOnly: true}
+        - {name: work, mountPath: /work}
+        - {name: tmp, mountPath: /tmp}
+  containers:
+    - name: job
+      image: docker.io/library/node:24
+      imagePullPolicy: IfNotPresent
+      securityContext: *restricted
+      env:
+        - {name: HOME, value: /work}
+      workingDir: /work
+      command: ["/work/runner", "daemon", "--once"]
+      volumeMounts:
+        - {name: work, mountPath: /work}
+        - {name: tmp, mountPath: /tmp}
+  volumes:
+    - {name: registration, secret: {secretName: registration}}
+    - {name: work, emptyDir: {}}
+    - {name: tmp, emptyDir: {}}

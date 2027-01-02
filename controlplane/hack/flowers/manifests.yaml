@@ -1,0 +1,113 @@
+# flowers での検証用。ServiceAccount と PostgreSQL は iris-go-verify に置く。
+# Run と Sandbox は、Agent Sandbox Controller の監視対象である iris-runs に置く。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: iris-go-verify
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: iris-controller
+  namespace: iris-go-verify
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: iris-api
+  namespace: iris-go-verify
+---
+# Controller: Run と Sandbox だけを扱う。exec と Secret の権限は持たない。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: iris-controller
+  namespace: iris-runs
+rules:
+  - apiGroups: ["iris.murasame29.dev"]
+    resources: ["runs"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["iris.murasame29.dev"]
+    resources: ["runs/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["iris.murasame29.dev"]
+    resources: ["runs/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: iris-controller
+  namespace: iris-runs
+subjects:
+  - kind: ServiceAccount
+    name: iris-controller
+    namespace: iris-go-verify
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: iris-controller
+---
+# API: Task と Run の作成・参照・停止要求だけ。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: iris-api
+  namespace: iris-runs
+rules:
+  - apiGroups: ["iris.murasame29.dev"]
+    resources: ["tasks"]
+    verbs: ["get", "create"]
+  - apiGroups: ["iris.murasame29.dev"]
+    resources: ["runs"]
+    verbs: ["get", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: iris-api
+  namespace: iris-runs
+subjects:
+  - kind: ServiceAccount
+    name: iris-api
+    namespace: iris-go-verify
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: iris-api
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: postgres
+  namespace: iris-go-verify
+  labels:
+    app: postgres
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: postgres
+      image: docker.io/library/postgres:17-alpine
+      env:
+        - name: POSTGRES_DB
+          value: iris
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres
+              key: password
+      ports:
+        - containerPort: 5432
+      readinessProbe:
+        exec:
+          command: ["pg_isready", "-U", "postgres", "-d", "iris"]
+        periodSeconds: 2
+      volumeMounts:
+        - name: data
+          mountPath: /var/lib/postgresql/data
+  volumes:
+    - name: data
+      emptyDir: {}

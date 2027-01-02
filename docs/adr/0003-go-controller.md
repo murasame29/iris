@@ -37,7 +37,7 @@ TypeScript の実装は、Go 版が同じ検証（`poc/e2e` の成功、中断�
 | G0 | この ADR の承認、`go.mod`、CRD スキーマ、kind 上の envtest 基盤 | CRD を適用し、空の reconcile が動く |
 | G1 | `Run` Controller が Agent Sandbox を作成・回収する（UID 照合、期限、finalizer） | 停止、期限切れ、Controller 再起動後の回収を kind で確認する |
 | G2 | 本人認可の照会と API（Task・Run の作成、停止、SSE）。既存の PostgreSQL スキーマを Go から使う | `poc/identity` の失効試験を Go 版で再現する |
-| G3 | 内部 Git と Gitea Actions の連携、修正ループ（最大 2 回の再修正） | `poc/e2e` の成功、中断、上限、失効が Go 版で通る |
+| G3 | 内部 Git と Gitea Actions の連携、修正ループ（再修正は最大 1 回。`spec.maxRepairs` は 0〜1） | `poc/e2e` の成功、中断、上限、失効が Go 版で通る |
 | G4 | ハーネス接続（Codex ACP、Kiro CLI、Kiro Crew） | 3 経路で同じ修正 SHA を復元する |
 | G5 | 承認と Draft PR（一回消費、提出直前の再照会） | 模擬 GitHub API で通し、実提出は別途承認を得る |
 | G6 | セッション型の Run（Turn、追加指示、再開） | Controller の再起動をまたいでセッションを継続できる |
