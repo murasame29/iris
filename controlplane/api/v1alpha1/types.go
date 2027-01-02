@@ -58,10 +58,11 @@ type RunSpec struct {
 	Instruction string `json:"instruction"`
 	// この時刻を過ぎた Run は停止して回収する。
 	Deadline metav1.Time `json:"deadline"`
+	// 未指定なら 1。0 を明示すると修正を行わない。
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=1
-	MaxRepairs int32 `json:"maxRepairs,omitempty"`
+	MaxRepairs *int32 `json:"maxRepairs,omitempty"`
 	// 停止要求。true にすると Sandbox を回収する。
 	Cancel bool `json:"cancel,omitempty"`
 }
