@@ -3,6 +3,7 @@ package gitea
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/murasame29/iris/controlplane/internal/ci"
 )
@@ -24,18 +25,28 @@ func (c *Client) Check(ctx context.Context, repo string, expect ci.Expect) (Outc
 	if err != nil {
 		return Outcome{}, err
 	}
-	if run.Status != "completed" && run.Conclusion == "" {
+	// 結論だけで完了とみなさず、実行とジョブの両方が完了するまで待つ。
+	if run.Status != "completed" {
 		return Outcome{Pending: true}, nil
 	}
 	job, err := c.SingleJob(ctx, repo, run.ID)
-	if err != nil {
+	if errors.Is(err, ErrJobCount) {
 		return Outcome{Verdict: ci.Invalid, Reason: err.Error()}, nil
+	}
+	if err != nil {
+		return Outcome{}, err // 一時的な障害は呼び出し側で再試行する
+	}
+	if job.Status != "completed" {
+		return Outcome{Pending: true}, nil
+	}
+	if job.Conclusion != run.Conclusion {
+		return Outcome{Verdict: ci.Invalid, Reason: fmt.Sprintf("run concluded %q but the job concluded %q", run.Conclusion, job.Conclusion)}, nil
 	}
 	log, err := c.JobLog(ctx, repo, job.ID)
 	if err != nil {
 		return Outcome{}, err
 	}
-	report := ci.Report{SHA: run.HeadSHA, RunID: run.ID, JobID: job.ID, Conclusion: run.Conclusion, Log: log}
+	report := ci.Report{SHA: run.HeadSHA, RunID: run.ID, JobID: job.ID, Conclusion: job.Conclusion, Log: log}
 	verdict, reason := ci.Judge(expect, report)
 	return Outcome{Report: report, Verdict: verdict, Reason: reason}, nil
 }

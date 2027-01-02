@@ -18,11 +18,12 @@ import (
 const sha = "0123456789abcdef0123456789abcdef01234567"
 
 type fakeGitea struct {
-	mu      sync.Mutex
-	runs    string
-	jobs    string
-	log     string
-	created int
+	mu       sync.Mutex
+	runs     string
+	jobs     string
+	log      string
+	created  int
+	jobsCode int
 }
 
 func (f *fakeGitea) handler(t *testing.T) http.Handler {
@@ -52,6 +53,10 @@ func (f *fakeGitea) handler(t *testing.T) http.Handler {
 		_, _ = w.Write([]byte(f.runs))
 	}))
 	mux.HandleFunc("GET /api/v1/repos/iris/task-1/actions/runs/{id}/jobs", auth(func(w http.ResponseWriter, r *http.Request) {
+		if f.jobsCode != 0 {
+			w.WriteHeader(f.jobsCode)
+			return
+		}
 		_, _ = w.Write([]byte(f.jobs))
 	}))
 	mux.HandleFunc("GET /api/v1/repos/iris/task-1/actions/jobs/{id}/logs", auth(func(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +117,7 @@ func TestCheckJudgesCompletedRun(t *testing.T) {
 	}
 
 	f.runs = fmt.Sprintf(`{"workflow_runs":[{"id":12,"head_sha":%q,"status":"completed","conclusion":"success"}]}`, sha)
+	f.jobs = `{"jobs":[{"id":13,"status":"completed","conclusion":"success"}]}`
 	f.log = "TAP version 13\n# tests 2\n# pass 2\n# fail 0\n"
 	out, err = c.Check(context.Background(), "task-1", ci.Expect{SHA: sha, Tests: 2})
 	if err != nil || out.Verdict != ci.Passed {
@@ -176,5 +182,43 @@ func TestPushSendsHeadToBranchWithoutLeakingToken(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "secret") {
 		t.Fatalf("エラーにトークンが含まれる: %v", err)
+	}
+}
+
+func completedRun(status, conclusion string) string {
+	return fmt.Sprintf(`{"workflow_runs":[{"id":9,"head_sha":%q,"status":%q,"conclusion":%q}]}`, sha, status, conclusion)
+}
+
+func TestCheckWaitsUntilBothRunAndJobAreCompleted(t *testing.T) {
+	f := &fakeGitea{runs: completedRun("in_progress", "success"), log: "x"}
+	c := newClient(t, f)
+	expect := ci.Expect{SHA: sha, Tests: 2}
+	if out, _ := c.Check(context.Background(), "task-1", expect); !out.Pending {
+		t.Fatal("実行が完了前なら、結論があっても Pending")
+	}
+	f.runs = completedRun("completed", "success")
+	f.jobs = `{"jobs":[{"id":11,"status":"in_progress","conclusion":""}]}`
+	if out, _ := c.Check(context.Background(), "task-1", expect); !out.Pending {
+		t.Fatal("ジョブが完了前なら Pending")
+	}
+}
+
+func TestCheckRejectsARunAndJobThatDisagree(t *testing.T) {
+	f := &fakeGitea{
+		runs: completedRun("completed", "success"),
+		jobs: `{"jobs":[{"id":11,"status":"completed","conclusion":"failure"}]}`,
+		log:  "TAP version 13\n# tests 2\n# pass 2\n# fail 0\n",
+	}
+	out, err := newClient(t, f).Check(context.Background(), "task-1", ci.Expect{SHA: sha, Tests: 2})
+	if err != nil || out.Verdict != ci.Invalid {
+		t.Fatalf("実行が成功でジョブが失敗なら Invalid: %+v %v", out, err)
+	}
+}
+
+func TestCheckReturnsTransientJobErrorsInsteadOfInvalid(t *testing.T) {
+	f := &fakeGitea{runs: completedRun("completed", "success"), jobsCode: http.StatusBadGateway}
+	out, err := newClient(t, f).Check(context.Background(), "task-1", ci.Expect{SHA: sha, Tests: 2})
+	if err == nil || out.Verdict == ci.Invalid {
+		t.Fatalf("一時的な障害は再試行できるエラーにする: %+v %v", out, err)
 	}
 }
