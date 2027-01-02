@@ -91,7 +91,23 @@ type env struct {
 	audit *fakeAudit
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvWith(t, nil) }
+
+// raceClient は Patch の直前に 1 度だけ hook を実行して、取得後の競合を再現する。
+type raceClient struct {
+	client.Client
+	hook func()
+}
+
+func (c *raceClient) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if h := c.hook; h != nil {
+		c.hook = nil
+		h()
+	}
+	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func newEnvWith(t *testing.T, wrap func(client.Client) client.Client) *env {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := irisv1.AddToScheme(scheme); err != nil {
@@ -99,8 +115,12 @@ func newEnv(t *testing.T) *env {
 	}
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&irisv1.Run{}).Build()
 	e := &env{k8s: k8s, authz: &fakeAuthz{}, audit: &fakeAudit{}}
+	var served client.Client = k8s
+	if wrap != nil {
+		served = wrap(k8s)
+	}
 	s := &Server{
-		Client: k8s, Namespace: "iris", OwnerID: owner, Auth: fakeAuth{}, Authz: e.authz, Audit: e.audit,
+		Client: served, Namespace: "iris", OwnerID: owner, Auth: fakeAuth{}, Authz: e.authz, Audit: e.audit,
 		RunTTL: time.Hour, PollInterval: 20 * time.Millisecond, RecheckInterval: 50 * time.Millisecond,
 	}
 	e.srv = httptest.NewServer(s.Handler())
@@ -345,5 +365,100 @@ func TestEventsDeliversStateChangeThenClosesWhenTerminal(t *testing.T) {
 	}
 	if !strings.Contains(sb.String(), `"state":"succeeded"`) {
 		t.Fatalf("終了状態が配信されていない: %q", sb.String())
+	}
+}
+
+func TestCancelDoesNotWriteToARunThatFinishedDuringTheRequest(t *testing.T) {
+	var race *raceClient
+	e := newEnvWith(t, func(c client.Client) client.Client {
+		race = &raceClient{Client: c}
+		return race
+	})
+	e.seedTask(t)
+	e.seedRun(t, "r1")
+	race.hook = func() {
+		var run irisv1.Run
+		if err := e.k8s.Get(context.Background(), types.NamespacedName{Namespace: "iris", Name: "r1"}, &run); err != nil {
+			t.Error(err)
+			return
+		}
+		run.Status.Phase = irisv1.RunSucceeded
+		if err := e.k8s.Status().Update(context.Background(), &run); err != nil {
+			t.Error(err)
+		}
+	}
+	if code, body := e.do(t, "POST", "/tasks/t1/runs/r1/cancel", "owner", `{}`); code != 409 {
+		t.Fatalf("認可の最中に終了した Run への cancel は 409: %d %s", code, body)
+	}
+	var run irisv1.Run
+	if err := e.k8s.Get(context.Background(), types.NamespacedName{Namespace: "iris", Name: "r1"}, &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Spec.Cancel {
+		t.Fatal("終了済みの Run に cancel を書き込んだ")
+	}
+}
+
+func TestEventsStopWhenTheRunIsReplaced(t *testing.T) {
+	e := newEnv(t)
+	e.seedTask(t)
+	e.seedRun(t, "r1")
+
+	req, _ := http.NewRequest("GET", e.srv.URL+"/tasks/t1/runs/r1/events", nil)
+	req.Header.Set("Authorization", "Bearer owner")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	r := bufio.NewReader(resp.Body)
+	if line, _ := r.ReadString('\n'); !strings.HasPrefix(line, "event: state") {
+		t.Fatalf("最初のイベント: %q", line)
+	}
+
+	ctx := context.Background()
+	var old irisv1.Run
+	if err := e.k8s.Get(ctx, types.NamespacedName{Namespace: "iris", Name: "r1"}, &old); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.k8s.Delete(ctx, &old); err != nil {
+		t.Fatal(err)
+	}
+	replacement := &irisv1.Run{Spec: irisv1.RunSpec{
+		TaskName: "t1", BaseSHA: "f" + sha[1:], Instruction: "other", Deadline: old.Spec.Deadline,
+	}}
+	replacement.Name, replacement.Namespace, replacement.UID = "r1", "iris", "replacement-uid"
+	if err := e.k8s.Create(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+
+	var rest strings.Builder
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = r.WriteTo(&rest)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run が置き換わっても接続が閉じない")
+	}
+	if strings.Contains(rest.String(), "f"+sha[1:]) {
+		t.Fatalf("置き換わった Run の状態を配信した: %q", rest.String())
+	}
+}
+
+func TestTrailingJSONIsRejected(t *testing.T) {
+	e := newEnv(t)
+	for _, body := range []string{
+		`{"taskId":"t9","repository":"acme/app"} {"x":1}`,
+		`{"taskId":"t9","repository":"acme/app"}[`,
+	} {
+		if code, _ := e.do(t, "POST", "/tasks", "owner", body); code != 400 {
+			t.Errorf("%q: got %d, want 400", body, code)
+		}
+	}
+	if code, _ := e.do(t, "POST", "/tasks", "owner", `{"taskId":"t9","repository":"acme/app"}`+"\n"); code != 201 {
+		t.Errorf("末尾の改行は許可する: %d", code)
 	}
 }
