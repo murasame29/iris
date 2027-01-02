@@ -1,0 +1,20 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: iris-controller
+rules:
+- apiGroups:
+  - iris.murasame29.dev
+  resources:
+  - runs
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - iris.murasame29.dev
+  resources:
+  - runs/status
+  verbs:
+  - get
