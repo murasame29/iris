@@ -6,7 +6,9 @@ import type { submitGitHub } from "../../packages/internal-git/publish.ts";
 import { eligible, openRepository } from "../../packages/internal-git/repository.ts";
 import { approvedRefs, type Submission } from "../../packages/internal-git/submission.ts";
 import { githubCatalog, type Repository } from "../../packages/repositories/github.ts";
-import { singleEdit } from "../../poc/flowers/proposal.ts";
+import { goalStep, kiroGoalEditor, type GoalProgress, type Observe } from "../../poc/harness/goal.ts";
+import { remainingEnglish, wholeEnglish } from "../../poc/harness/english.ts";
+import { sandboxEdit, singleEdit } from "../../poc/flowers/proposal.ts";
 import { functional, workflowSha } from "../../poc/flowers/runtime.ts";
 import { containsCredential, editPrompt, kiroEditor } from "../../poc/harness/kiro-edit.ts";
 import { ollamaEditor } from "../../poc/harness/ollama-edit.ts";
@@ -20,12 +22,13 @@ type Local = {
   catalog: ReturnType<typeof githubCatalog>;
   open(repo: Repository, signal: AbortSignal): Promise<Git>;
   kiro: typeof kiroEditor;
+  goal?: typeof kiroGoalEditor;
   ollama: typeof kiroEditor;
 };
 type Position = { id: string; repoId: number; sha: string };
 type Remote = Position & { repo: Repository; path?: string; source?: string; proposal?: string };
 type Publication = Position & { path: string; ticket: string; draft: Draft };
-type Model = Position & { ticket: string; path: string; sourceDigest: string; request: HarnessRequest;
+type Model = Position & { goal?: true; ticket: string; path: string; sourceDigest: string; request: HarnessRequest;
   sandboxUid: string; deadline: number };
 type Methods = {
   list: Record<string, never>; current: Repository; open: Repository;
@@ -108,7 +111,7 @@ type Open = {
 
 // Only this end has credentials. No RPC can supply a URL, command, configuration or source for inference.
 export function localTools(names: string[], kiro: boolean, call: Call,
-  deps: Local = { catalog: githubCatalog(names), open: openRepository, kiro: kiroEditor, ollama: ollamaEditor },
+  deps: Local = { catalog: githubCatalog(names), open: openRepository, kiro: kiroEditor, goal: kiroGoalEditor, ollama: ollamaEditor },
   publisher?: Publisher) {
   check(!publisher || names.length === 1);
   const lifetime = new AbortController();
@@ -243,7 +246,8 @@ export function localTools(names: string[], kiro: boolean, call: Call,
     check(model || publishing || method === "tools.read" || method === "tools.commit" || method === "tools.review");
     if (method !== "tools.review") keys.push("path");
     if (publishing) keys.push("ticket", "draft");
-    if (model) keys.push("ticket", "sourceDigest", "request", "sandboxUid", "deadline");
+    const guided = model && Object.hasOwn(body as object, "goal");
+    if (model) keys.push("ticket", "sourceDigest", "request", "sandboxUid", "deadline", ...(guided ? ["goal"] : []));
     if (method === "tools.commit") keys.push("digest");
     shape(body, keys);
     const { git, repo, head } = entry;
@@ -296,6 +300,7 @@ export function localTools(names: string[], kiro: boolean, call: Call,
         && deadline > Date.now() && deadline - Date.now() <= 250_000 && !entry.proposal);
       const { harness, instruction } = request;
       check(harness === "ollama" || (harness === "kiro-cli" && kiro === true));
+      check(!guided || (body.goal === true && harness === "kiro-cli" && !!deps.goal));
       const source = git.read(path);
       check(source === entry.read && digest(source) === body.sourceDigest);
       editPrompt({ path, source }, instruction);
@@ -304,23 +309,35 @@ export function localTools(names: string[], kiro: boolean, call: Call,
       const active = AbortSignal.any([until, AbortSignal.timeout(Math.max(0, deadline - Date.now()))]);
       await current(repo, active);
       entry.read = undefined;
+      let progress: GoalProgress | undefined, previous: GoalProgress | undefined;
       let asked = false, authorized = false;
-      const driver = (harness === "kiro-cli" ? deps.kiro : deps.ollama)({ path, source }, async s => {
+      const permit = async (s: AbortSignal) => {
         if (asked || active.aborted || s.aborted || Date.now() >= deadline) return false;
         asked = true;
+        authorized = false;
+        if (guided) previous = goalStep(progress, previous);
         const guard = AbortSignal.any([active, s]);
         await current(repo, guard);
-        const ok = await call("tools.authorize", { proof }, guard);
+        const ok = await call("tools.authorize", { proof, ...(guided && { progress: previous }) }, guard);
         return authorized = ok === true && !guard.aborted && Date.now() < deadline;
-      });
+      };
+      const driver = guided ? deps.goal!({ path, source }, permit, step => {
+        progress = step;
+        asked = false;
+      }) : (harness === "kiro-cli" ? deps.kiro : deps.ollama)({ path, source }, permit);
       check(driver.billing === (harness === "kiro-cli" ? "included" : "offline"));
       const proposal = await driver.run({ harness, instruction, sandboxUid, sha: head, deadline, signal: active, reviewing() {} });
       check(authorized && proposal.kind === "replacement" && !active.aborted && Date.now() < deadline);
-      singleEdit(source, proposal.text);
+      if (guided) {
+        progress = goalStep(progress, previous, true);
+        check(progress.stage === "met");
+        sandboxEdit(source, proposal.text);
+      } else singleEdit(source, proposal.text);
+      if (guided && wholeEnglish(path, instruction)) check(!remainingEnglish(source, proposal.text).length);
       await current(repo, active);
       entry.read = source;
       entry.proposal = proposal.text;
-      return { kind: "replacement", text: proposal.text };
+      return { kind: "replacement", text: proposal.text, ...(guided && { progress }) };
     } finally {
       entry.busy = undefined;
       if (model) modeling = false;
@@ -350,8 +367,9 @@ export function remoteTools(call: Call, signal: AbortSignal, allowDraftPR = fals
   const submitted = new Set<string>();
   let publication: { proof: string; draft: Draft; checks: Checks; until: AbortSignal; confirmations: number;
     checking: boolean; failed: boolean } | undefined;
-  let pending: { proof: string; authorize: Parameters<typeof kiroEditor>[1]; until: AbortSignal;
-    asked: boolean; granted: boolean } | undefined;
+  type Gate = { proof: string; authorize: Parameters<typeof kiroEditor>[1]; until: AbortSignal;
+    asked: boolean; granted: boolean; observe?: Observe; progress?: GoalProgress };
+  let pending: Gate | undefined;
 
   async function send<K extends keyof Methods>(op: K, body: Methods[K], parent = signal) {
     const until = AbortSignal.any([signal, parent]);
@@ -380,17 +398,25 @@ export function remoteTools(call: Call, signal: AbortSignal, allowDraftPR = fals
       } catch { gate.failed = true; throw Error(denied); }
       finally { gate.checking = false; }
     }
-    shape(body, ["proof"]);
     const gate = pending;
+    shape(body, gate?.observe ? ["proof", "progress"] : ["proof"]);
     check(method === "tools.authorize" && gate && !gate.asked && body.proof === gate.proof);
     gate.asked = true;
+    gate.granted = false;
     const until = AbortSignal.any([gate.until, parent, signal]);
     try {
-      return gate.granted = !until.aborted && await gate.authorize(until) === true && !until.aborted && pending === gate;
+      const step = gate.observe ? goalStep(body.progress, gate.progress) : undefined;
+      gate.granted = !until.aborted && await gate.authorize(until) === true && !until.aborted && pending === gate;
+      if (gate.granted && step) {
+        gate.progress = step;
+        gate.observe!(step);
+        gate.asked = false;
+      }
+      return gate.granted;
     } catch { return false; }
   };
 
-  const editor = (harness: "kiro-cli" | "ollama"): LiveDependencies["kiro"] => ({ workspace, path, source }, authorize) => ({
+  const editor = (harness: "kiro-cli" | "ollama"): LiveDependencies["kiro"] => ({ workspace, path, source }, authorize, observe) => ({
     billing: harness === "kiro-cli" ? "included" : "offline",
     async run(input) {
       const item = work.get(workspace);
@@ -399,17 +425,25 @@ export function remoteTools(call: Call, signal: AbortSignal, allowDraftPR = fals
         && input.deadline > Date.now() && input.deadline - Date.now() <= 250_000);
       editPrompt({ path, source }, input.instruction);
       const until = AbortSignal.any([input.signal, signal, AbortSignal.timeout(Math.max(0, input.deadline - Date.now()))]);
-      const body: Model = { id: item.id, repoId: item.repoId, sha: item.sha, path, ticket: randomUUID(), sourceDigest: digest(source),
+      check(!observe || harness === "kiro-cli");
+      const body: Model = { ...(observe && { goal: true }), id: item.id, repoId: item.repoId, sha: item.sha, path, ticket: randomUUID(), sourceDigest: digest(source),
         sandboxUid: input.sandboxUid, deadline: input.deadline, request: { harness, instruction: input.instruction } };
-      // One callback, bound to this entire request. No callback or file data goes on the return path.
-      const gate = pending = { proof: digest(JSON.stringify(body)), authorize, until, asked: false, granted: false };
+      // Each round trips through the live Run's authorization gate, bound to this request and turn.
+      const gate: Gate = { proof: digest(JSON.stringify(body)), authorize, until, asked: false, granted: false, observe };
+      pending = gate;
       try {
         const proposal = await send("model", body, until);
-        shape(proposal, ["kind", "text"]);
+        shape(proposal, observe ? ["kind", "text", "progress"] : ["kind", "text"]);
         check(gate.granted && work.get(workspace) === item && item.sha === input.sha && !until.aborted
           && Date.now() < input.deadline && proposal.kind === "replacement");
         text(proposal.text);
-        singleEdit(source, proposal.text);
+        if (observe) {
+          const final = goalStep(proposal.progress, gate.progress, true);
+          check(final.stage === "met");
+          sandboxEdit(source, proposal.text);
+          if (wholeEnglish(path, input.instruction)) check(!remainingEnglish(source, proposal.text).length);
+          observe(final);
+        } else singleEdit(source, proposal.text);
         item.proposal = proposal.text;
         return { kind: "replacement", text: proposal.text };
       } finally { pending = undefined; }

@@ -70,3 +70,20 @@
   .review-action:has(button + button) .status { flex-basis:100% }
   .publication-result { padding:14px }
 }
+
+.goal-progress {
+  margin:14px 0; padding:11px 14px; background:var(--panel); border:1px solid var(--rule);
+  border-radius:10px; font-size:13px; line-height:1.65; overflow-wrap:anywhere;
+}
+.goal-line { display:flex; flex-wrap:wrap; gap:3px 7px; align-items:center; color:var(--accent) }
+.goal-line strong { color:var(--ink) }
+.goal-line small { margin-left:auto }
+.goal-progress > bdi { display:block; margin-top:5px; white-space:pre-wrap }
+.goal-remaining { margin-top:4px; color:var(--second) }
+.goal-progress details { margin-top:7px; border-top:1px solid var(--rule); padding-top:6px; color:var(--second) }
+.goal-progress summary { display:flex; align-items:center; gap:6px; font-size:12px; font-weight:550; list-style:none }
+.goal-progress summary svg { margin-left:auto; width:14px }
+.goal-progress details[open] svg { transform:rotate(180deg) }
+.goal-progress ul { margin:6px 0 0; padding-left:18px }
+.goal-progress li::before { display:none }
+dialog:has(.publish-review) { width:min(600px,94vw) }

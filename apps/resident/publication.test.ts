@@ -7,6 +7,7 @@ import { submitGitHub } from "../../packages/internal-git/publish.ts";
 import { openRepository } from "../../packages/internal-git/repository.ts";
 import { fixture, git, mockGitHub, original, token } from "../../packages/internal-git/test-origin.ts";
 import { withTestDatabase } from "../../packages/tasks/test-database.ts";
+import { kiroGoalEditor } from "../../poc/harness/goal.ts";
 import { host } from "../../poc/web/http.ts";
 import type { ReviewRun } from "../../poc/web/types.ts";
 import { localFlowers } from "./adapter.ts";
@@ -19,8 +20,16 @@ const integration = { skip: !process.env.IRIS_TEST_DATABASE_URL && "set IRIS_TES
 
 // No listening socket or external remote. Use the resident's real HTTP routing, duplex transport,
 // controller, PostgreSQL, temporary Git checkout, approval gate and Git client.
-test("resident edit through publication creates exactly one Git branch and records its PR number", integration, async t => {
-  const { input, pushes, source } = fixture(t);
+for (const mode of ["single", "goal", "stalled"] as const) test("resident edit through publication / " + mode, integration, async t => {
+  const guided = mode !== "single";
+  const first = { edits: [{ from: 1, to: 3, lines: ["# First", "Usage", "Example"] }] };
+  const replies = [
+    { summary: "Translate all lines", criteria: ["No untranslated text"] }, first,
+    mode === "stalled" ? first : { edits: [{ from: 4, to: 4, lines: ["Last line"] }] },
+    { checks: [{ met: true, evidence: "All four lines translated" }] },
+  ];
+  const turns: number[] = [];
+  const { input, pushes, source } = fixture(t, { "README.md": "# 最初\n使い方\n例\n最後の行\n" });
   const repo = { ...input, ownerId: "17", canPush: true };
   const names = [repo.name];
   const revision = "a".repeat(40), origin = "http://" + host;
@@ -45,10 +54,16 @@ test("resident edit through publication creates exactly one Git branch and recor
       if (method.startsWith("sandbox.")) return sandbox.handle(method, body, signal);
       return tools.handle(method, body, signal);
     }, t.signal);
-    const tools = localTools(names, false, channel.call, {
+    const tools = localTools(names, guided, channel.call, {
       catalog: { async list() { return [repo]; }, async current(r) { assert.deepEqual(r, repo); return true; } },
       open: openRepository,
-      kiro() { throw Error("Kiro disabled"); },
+      kiro() { throw Error("Single-turn fallback is disabled"); },
+      goal: (file, permit, observe) => kiroGoalEditor(file, permit, observe, async (req, prompt, grant) => {
+        assert.ok(await grant(req.signal));
+        turns.push(turns.length + 1);
+        if (turns.length === 3) assert.match(prompt, /"outstandingLines":\[4\]/);
+        return JSON.stringify(replies.shift());
+      }),
       ollama: (file, permit) => ({ billing: "offline", async run(req) {
         assert.ok(await permit(req.signal));
         assert.equal(file.source, original);
@@ -57,7 +72,7 @@ test("resident edit through publication creates exactly one Git branch and recor
     }, { submit: submitGitHub, async credential() { credentials++; return token; } });
     bridge.attach(server);
     try {
-      const result = await channel.call("session.open", { names, revision, kiro: false, allowDraftPR: true }, t.signal) as { launch: string };
+      const result = await channel.call("session.open", { names, revision, kiro: guided, allowDraftPR: true }, t.signal) as { launch: string };
       const login = await app.request(origin + "/api/session", {
         method: "POST", headers: { ...appHeaders, authorization: "Bearer " + result.launch },
       });
@@ -69,14 +84,36 @@ test("resident edit through publication creates exactly one Git branch and recor
       });
       const current = async () => ((await (await api("runs")).json()) as ReviewRun[])[0];
       assert.equal((await (await api("config")).json() as { allowDraftPR: boolean }).allowDraftPR, true);
-      const start = await api("runs", { repoId: repo.id, baseSha: repo.sha, path: "docs/intro.md",
-        harness: "ollama", instruction: "Change the introduction" });
+      const start = await api("runs", { repoId: repo.id, baseSha: repo.sha, ...(guided
+        ? { path: "README.md", harness: "kiro-cli", instruction: "README.mdに対して全行英語にして" }
+        : { path: "docs/intro.md", harness: "ollama", instruction: "Change the introduction" }) });
       assert.equal(start.status, 201);
       let run = await current();
       while (run.state === "running") { await pause(25, undefined, { signal: t.signal }); run = await current(); }
+      if (mode === "stalled") {
+        assert.deepEqual(turns, [1, 2, 3]);
+        assert.equal(run.state, "failed");
+        assert.equal(run.failure, "incomplete");
+        assert.equal(run.goal?.stage, "incomplete");
+        assert.equal(run.goal?.remaining, 1);
+        assert.ok(!run.headSha && !run.patch && !run.publishHead);
+        assert.equal(run.checks.length, 1);
+        assert.equal(removed.size, 2);
+        assert.equal((await pool.query("SELECT FROM iris_reviews")).rowCount, 0);
+        assert.deepEqual(pushes, []);
+        assert.equal(credentials, 0);
+        return;
+      }
+      if (guided) {
+        assert.deepEqual(turns, [1, 2, 3, 4]);
+        assert.equal(run.goal?.stage, "met");
+        assert.equal(run.goal?.remaining, 0);
+        assert.equal(run.goal?.turn, 4);
+        assert.deepEqual(run.goal.criteria, ["No untranslated text"]);
+      }
       assert.equal(run.state, "succeeded");
       assert.equal(removed.size, 3);
-      assert.ok(run.publishHead && run.headSha && run.patch?.includes("+新しい文章"));
+      assert.ok(run.publishHead && run.headSha && run.patch?.includes(guided ? "+Last line" : "+新しい文章"));
       const head = run.publishHead, sha = run.headSha;
       const posts = mockGitHub(t, source, { repo: repo.name, repoId: repo.id, branch: repo.branch, baseSha: repo.sha, sha, head });
       const payload = { action: "publish-draft", repo: repo.name, repoId: repo.id, branch: repo.branch, baseSha: repo.sha,

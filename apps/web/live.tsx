@@ -100,14 +100,16 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
     <small id={caution} className="live-caution" aria-live="polite">
       {config.persistent && <span>{t("指示、差分、検査結果、承認記録は flowers の PostgreSQL に保存されます。",
         "Instructions, diffs, checks and approval records are saved in PostgreSQL on flowers.")}</span>}
-      {kiro && <strong>{parentSha ? t("前回の変更を含むファイルの全文と指示を Kiro に送信し、クレジットを消費します。",
-        "The entire file, including the previous edit, and your instructions will be sent to Kiro and use credits.") :
-        t("公開ファイルの全文と指示を Kiro に送信し、クレジットを消費します。",
-          "The entire public file and your instructions will be sent to Kiro and use credits.")}</strong>}
+      {kiro && <strong>{parentSha ? t("前回の変更を含むファイル全文と指示を Kiro に送信します。",
+        "Kiro receives your instructions and the full file, including the previous edit. ") :
+        t("公開ファイルの全文と指示を Kiro に送信します。",
+          "Kiro receives your instructions and the entire public file. ")}
+        {t("計画後に編集と確認を繰り返します。1 回の実行は 240 秒以内、最大 10 回の呼び出しです。毎回、権限とクレジット残高を確認し、クレジットを消費します。",
+          "Each run allows up to 10 model calls in 240 seconds for planning, editing and verification. Iris checks access and available credits before each call. Each call uses credits.")}</strong>}
       {flowers && run && <span>{t("flowers の編集用 Sandbox にファイルと置換内容を渡し、別の Sandbox で検査します。Sandbox に認証情報は渡しません。",
         "One flowers Sandbox receives the file and replacement. Another checks the edit. Neither receives credentials.")}</span>}
-      {model === "ollama" && (flowers ? t("管理端末で Ollama を呼び出します。", "The management host calls Ollama. ") :
-        t("ローカルの Ollama で編集します。", "Edits run locally with Ollama. "))}
+      {model === "ollama" && (flowers ? t("管理端末で Ollama を 1 回呼び出します。", "The management host calls Ollama once. ") :
+        t("ローカルの Ollama を 1 回呼び出します。", "Ollama runs once locally. "))}
       {t("秘密情報は入力しないでください。モデルは自動で切り替わりません。",
         "Do not enter secrets. Models never switch automatically.")}
     </small>
@@ -123,8 +125,8 @@ export function LiveHelp({ flowers, persistent, allowDraftPR }: { flowers: boole
         "Iris runs two static checks. Only recognized implementations of fixtures/add/add.js in murasame29/iris also get two addition tests. The full repository test suite does not run.")}</p>
     </> : <p>{t("GitHub の公開リポジトリから選んだファイルを、指定したモデルで編集します。確認するのは静的検査と差分だけです。リポジトリのコードやテストは実行しません。",
       "The selected model edits one file from a public GitHub repository. Iris shows the diff and static checks only. It does not run the repository’s code or tests.")}</p>}
-    <p>{t("Ollama はローカルで動作します。Kiro CLI を選ぶと公開ファイルの全文と指示を Kiro に送信し、クレジットを消費します。秘密情報は入力しないでください。モデルは自動で切り替わりません。",
-      "Ollama runs locally. Kiro CLI sends the entire public file and your instructions to Kiro and uses credits. Do not enter secrets. Models never switch automatically.")}</p>
+    <p>{t("Ollama はローカルで 1 回だけ実行します。Kiro CLI は公開ファイルの全文と指示を受け取り、完了条件を整理して編集と確認を繰り返します。1 回の実行は 240 秒以内で、計画と確認を含め最大 10 回呼び出します。毎回、権限とクレジット残高を確認し、クレジットを消費します。秘密情報は入力しないでください。モデルは自動で切り替わりません。",
+      "Ollama runs once locally. Kiro CLI receives the entire public file and your instructions, sets acceptance criteria, then repeats editing and verification. Each run allows up to 10 calls in 240 seconds, including planning and verification. Each call checks access and the credit balance before using credits. Do not enter secrets. Models never switch automatically.")}</p>
     <p>{t("追加指示は各タスクの最新の実行から送れます。最新の変更が検査に合格し、まだ承認されていなければ、既定でその変更を引き継ぎます。元のファイルからやり直すこともできます。引き継いだ変更はモデルに送るファイルに含まれます。",
       "Send follow-ups from the latest run of a task. If the latest edit passed its checks and is still unapproved, the follow-up builds on it by default. You can also restart from the original file. The selected model receives the file with any edits you carry forward.")}</p>
     {allowDraftPR ? <p>{t("「Iris で承認」は記録だけを保存します。「GitHub に提出…」では、確認後に本人の権限で新規ブランチを公開し、Draft PR を作成します。どちらか一方を選べます。提出結果は flowers に残ります。",

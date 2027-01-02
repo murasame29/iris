@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -8,15 +9,18 @@ import type { LiveConfig, ReviewRun } from "./types.ts";
 const origin = "http://127.0.0.1:4391";
 const dist = fileURLToPath(new URL("../../apps/web/dist", import.meta.url));
 const launch = "1".repeat(64), session = "2".repeat(64);
-const baseSha = "a".repeat(40), headSha = "b".repeat(40), head = "iris/" + "c".repeat(64);
+const baseSha = createHash("sha1").update("original").digest("hex");
+const headSha = createHash("sha1").update("edited").digest("hex");
+const head = "iris/" + createHash("sha256").update(headSha).digest("hex");
 const repoId = 42, repo = "murasame29/iris", branch = "main", path = "fixtures/add/add.js";
 const ciRunId = "check-after", id = "run-reviewed";
-const config: LiveConfig = { mode: "github", persistent: true, runtime: "flowers", models: ["ollama"],
-  repositories: [{ id: repoId, name: repo, branch, sha: baseSha, files: [path] }] };
+const startedAt = Date.now() - 55_000;
+const config: LiveConfig = { mode: "github", persistent: true, runtime: "flowers", models: ["ollama", "kiro-cli"],
+  repositories: [{ id: repoId, name: repo, branch, sha: baseSha, files: [path, "README.md"] }] };
 const reviewed: ReviewRun = {
   id, taskId: "task-add", title: "Fix addition", instruction: "Replace subtraction with addition.", sample: false,
   repository: { id: repoId, name: repo, branch, path }, persistent: true, runtime: "flowers",
-  state: "succeeded", approved: false, scenario: "direct", harness: "ollama", startedAt: 1000, endedAt: 2000,
+  state: "succeeded", approved: false, scenario: "direct", harness: "ollama", startedAt, endedAt: startedAt + 25_000,
   baseSha, headSha, patch: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -2 +2 @@\n-  return a - b;\n+  return a + b;\n`,
   checks: [
     { sha: baseSha, runId: "check-before", tests: 4, passed: 2, attempt: 0, success: false },
@@ -57,10 +61,11 @@ try {
   page.setDefaultTimeout(6000);
   page.on("pageerror", e => errors.push(e.message));
   const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const goal = page.locator(".goal-progress");
   const noPublish = async () => assert.equal(await page.getByRole("button", { name: /GitHub に提出|Publish to GitHub/ }).count(), 0);
   async function inspect(name: string) {
     await page.evaluate(() => document.fonts.ready.then(() => true));
-    assert.ok(await page.evaluate(() => [document.documentElement, ...document.querySelectorAll("dialog[open], .review-action, .publication-result")]
+    assert.ok(await page.evaluate(() => [document.documentElement, ...document.querySelectorAll("dialog[open], .review-action, .publication-result, .goal-progress, .live-caution")]
       .every(el => el.scrollWidth <= el.clientWidth + 1)), name + " overflows");
     if (dir) await page.screenshot({ path: dir + "/" + name + ".png", animations: "disabled" });
   }
@@ -70,6 +75,71 @@ try {
   assert.equal(new URL(page.url()).hash, "");
   await noPublish();
 
+  assert.equal(await goal.count(), 0);
+  const warning = page.locator(".live-caution");
+  assert.match(await warning.innerText(), /Ollama を 1 回/);
+  await page.getByLabel("ハーネス", { exact: true }).selectOption("kiro-cli");
+  assert.match(await warning.innerText(), /240 秒.*最大 10 回.*権限.*クレジット/);
+
+  const documentRun: ReviewRun = {
+    ...reviewed, harness: "kiro-cli", phase: "model", state: "running", endedAt: undefined,
+    title: "Translate README.md", instruction: "Translate this whole document to English.",
+    repository: { ...reviewed.repository!, path: "README.md" }, headSha: undefined, patch: undefined,
+    checks: [{ ...reviewed.checks[0], tests: 2, success: true }],
+  };
+  run = { ...documentRun, goal: { stage: "planning", turn: 1, limit: 10 } };
+  await page.reload();
+  await goal.getByText("完了条件を整理中").waitFor();
+  assert.equal(await goal.locator(".goal-remaining").count(), 0);
+  const plan = { limit: 10, summary: "Translate README.md and keep <code> examples.",
+    criteria: ["Translate every Japanese line.", 'Keep <a href="#install">Install</a> intact.'] };
+  run = { ...documentRun, goal: { ...plan, stage: "editing", turn: 2, remaining: 7 } };
+  await goal.getByText("ファイルを編集中").waitFor(); // Progress arrives through normal polling.
+  assert.match(await goal.innerText(), /モデル呼び出し 2\/10 回/);
+  await goal.getByText("日本語の残り 7 行").waitFor();
+  await goal.getByText(plan.summary, { exact: true }).waitFor();
+  assert.equal(await goal.locator("li").first().isVisible(), false);
+  await goal.getByText("完了条件 (2)").click();
+  assert.deepEqual(await goal.locator("li").allInnerTexts(), plan.criteria);
+  assert.equal(await goal.locator("a, code").count(), 0);
+  await inspect("editing-ja");
+
+  await page.getByLabel("言語", { exact: true }).selectOption("en");
+  await page.setViewportSize({ width: 360, height: 800 });
+  await goal.getByText("7 lines of Japanese left").waitFor();
+  await goal.getByText("Acceptance criteria (2)").waitFor();
+  assert.match(await warning.innerText(), /10 model calls in 240 seconds.*access.*credits/);
+  run = { ...documentRun, phase: undefined, state: "failed", failure: "incomplete", endedAt: startedAt + 51_000,
+    goal: { ...plan, stage: "incomplete", turn: 10, remaining: 1 } };
+  await goal.getByText("Goal not met").waitFor();
+  await goal.getByText("1 line of Japanese left").waitFor();
+  assert.match(await page.locator(".transcript").innerText(), /could not verify all acceptance criteria/);
+  assert.match(await goal.innerText(), /10\/10 model calls/);
+  assert.equal(await button("Review changes").count(), 0);
+  await noPublish();
+  await inspect("incomplete-en-mobile");
+
+  run = { ...run, goal: undefined, harness: "ollama" };
+  await page.reload();
+  await page.locator(".transcript").getByText(/Some Japanese text remains/).waitFor();
+  assert.equal(await goal.count(), 0);
+  assert.equal(await button("Review changes").count(), 0);
+
+  run = { ...documentRun, goal: { ...plan, stage: "verifying", turn: 5, remaining: 0 } };
+  await page.reload();
+  await goal.getByText("Verifying").waitFor();
+  run = { ...documentRun, state: "succeeded", phase: undefined, headSha, endedAt: startedAt + 48_000,
+    patch: "diff --git a/README.md b/README.md\n@@ -1 +1 @@\n-# 概要\n+# Overview\n",
+    checks: [...documentRun.checks, { ...reviewed.checks[1], tests: 2, passed: 2 }],
+    goal: { ...plan, stage: "met", turn: 5, remaining: 0 } };
+  await goal.getByText("Goal met").waitFor();
+  await goal.getByText("0 lines of Japanese left").waitFor();
+  await button("Review changes").waitFor();
+  await inspect("met-en-mobile");
+  await page.getByLabel("Language", { exact: true }).selectOption("ja");
+  await goal.getByText("目標達成").waitFor();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  run = reviewed;
   config.allowDraftPR = true;
   await page.reload();
   await button("変更を確認").waitFor();
@@ -87,6 +157,9 @@ try {
   await button("GitHub に提出…").click();
   const ja = page.getByRole("dialog", { name: "Draft PR を作成", exact: true });
   await ja.waitFor();
+  assert.ok(await ja.evaluate(el => el.clientWidth >= 560 && el.clientWidth <= 620));
+  await ja.locator("summary").click();
+  for (const sha of [baseSha, headSha]) await ja.getByText(sha, { exact: true }).waitFor();
   assert.ok(await button("プッシュして Draft PR を作成").isDisabled());
   await ja.getByRole("checkbox").check();
   assert.ok(await button("プッシュして Draft PR を作成").isEnabled());
@@ -100,6 +173,8 @@ try {
   await button("Publish to GitHub…").click();
   const en = page.getByRole("dialog", { name: "Create draft PR", exact: true });
   await en.waitFor();
+  assert.ok(await en.evaluate(el => el.clientWidth <= innerWidth - 16 && el.clientWidth >= innerWidth - 60));
+  await en.locator("summary").click();
   const send = button("Push and create draft PR");
   assert.ok(await send.isDisabled());
   for (const value of [repo, branch, head]) assert.ok((await en.textContent())?.includes(value));
@@ -127,5 +202,5 @@ try {
   }
   assert.deepEqual(posts, [approve, publish]);
   assert.deepEqual(errors, []);
-  console.log("Draft publication UI passed offline (ja/en, desktop/mobile).");
+  console.log("Kiro progress and draft publication UI passed offline (ja/en, desktop/mobile).");
 } finally { await browser.close(); }

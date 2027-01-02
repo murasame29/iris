@@ -1,4 +1,5 @@
 import type { Publication } from "../../packages/internal-git/publications.ts";
+import type { GoalProgress } from "../harness/goal.ts";
 import type { HarnessId } from "../../packages/harness/index.ts";
 
 export type Start = {
@@ -10,6 +11,7 @@ export type Start = {
 
 export type ReviewRun = {
   archived?: true;
+  goal?: GoalProgress;
   publishHead?: string;
   publication?: Publication;
   persistent?: true;
@@ -18,7 +20,7 @@ export type ReviewRun = {
   readOnly?: true;
   repository?: { id: number; name: string; branch: string; path: string };
   phase?: "fetch" | "model" | "check" | "review";
-  failure?: "sensitive" | "access" | "repository" | "model" | "check" | "review";
+  failure?: "incomplete" | "sensitive" | "access" | "repository" | "model" | "check" | "review";
   id: string;
   taskId: string;
   title: string;

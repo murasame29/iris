@@ -16,6 +16,8 @@ import { checkSource, CleanupError } from "../ci/isolated.ts";
 import { history } from "../flowers/history.ts";
 import { functional, workflowSha as sandboxSha, type Flowers } from "../flowers/runtime.ts";
 import type { Report } from "../ci/verify.ts";
+import { kiroGoalEditor, type Observe } from "../harness/goal.ts";
+import { remainingEnglish, wholeEnglish } from "../harness/english.ts";
 import { containsCredential, kiroEditor } from "../harness/kiro-edit.ts";
 import { ollamaEditor } from "../harness/ollama-edit.ts";
 import type { LiveConfig, LiveStart, PublishRequest, ReviewRun } from "./types.ts";
@@ -30,7 +32,7 @@ export type Workspace = {
   close(): MaybeAsync<void>;
 };
 type Editor = (file: { path: string; source: string; workspace: Workspace },
-  authorize: Parameters<typeof kiroEditor>[1]) => ReturnType<typeof kiroEditor>;
+  authorize: Parameters<typeof kiroEditor>[1], observe?: Observe) => ReturnType<typeof kiroEditor>;
 export type LiveDependencies = {
   catalog: ReturnType<typeof githubCatalog>;
   open(repo: Repository, signal: AbortSignal): Promise<Workspace>;
@@ -78,7 +80,11 @@ async function saveReview(pool: Pool, review: Review, sandbox: SandboxRecord | u
 }
 
 export async function liveSession(pool: Pool, names: string[], kiro: boolean, signal: AbortSignal,
-  deps: LiveDependencies = { catalog: githubCatalog(names), open: openRepository, check: checkSource, kiro: kiroEditor, ollama: ollamaEditor },
+  deps: LiveDependencies = {
+    catalog: githubCatalog(names), open: openRepository, check: checkSource,
+    kiro: (file, grant, progress) => kiroGoalEditor(file, grant, progress ?? (() => {})),
+    ollama: (file, grant) => ollamaEditor(file, grant),
+  },
   flowers?: Flowers, persistent = false) {
   if (persistent && !flowers) throw Error("Persistent mode requires flowers");
   const workflowSha = flowers ? sandboxSha : localSha;
@@ -255,7 +261,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       return ok && !s.aborted && !denied && !stop.aborted && active === work;
     }
 
-    // Attempt 0 generates exactly one change. Attempt 1 grades that commit without calling a model.
+    // Attempt 0 may take several model turns. Only the final candidate becomes a commit for independent CI.
     const step: Adapter["execute"] = async (a, uid, s) => {
       async function current(until: AbortSignal) {
         const row = await store.getRun(ref);
@@ -288,7 +294,9 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
           } finally { await flowers.remove(baseline); }
         }
         run.phase = "model";
-        const driver = (request.harness === "kiro-cli" ? deps.kiro : deps.ollama)(file, authorized);
+        const driver = request.harness === "kiro-cli" ? deps.kiro(file, authorized, goal => {
+          if (active === work && !s.aborted) run.goal = goal;
+        }) : deps.ollama(file, authorized);
         const harnesses = createHarnesses({ [request.harness]: {
           billing: driver.billing, run: (input: Input) => model = driver.run(input),
         } });
@@ -298,12 +306,18 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
           async accept(edit, until) {
             if (edit.kind !== "replacement" || !workspace || !await authorized(until)) return false;
             if (containsCredential(edit.text)) { run.failure = "sensitive"; return false; }
+            if ((run.goal && run.goal.stage !== "met") || (wholeEnglish(path, request.instruction)
+                && remainingEnglish(file.source, edit.text).length)) { run.failure = "incomplete"; return false; }
             const text = flowers ? await (editing = flowers.edit(uid, path, file.source, edit.text, until)) : edit.text;
             if (text !== edit.text || until.aborted || (flowers && !await authorized(until))) return false;
             head = await workspace.commit(inputSha, path, text);
             return head !== inputSha && head !== repo.sha;
           },
         });
+        if (result !== "accepted" && run.goal && run.goal.stage !== "met" && !denied && !stop.aborted) {
+          run.goal = { ...run.goal, stage: "incomplete" };
+          run.failure ??= "incomplete";
+        }
         return result === "accepted" ? "proposed" : false;
       }
       if (!workspace || a.attempt !== 1 || head === repo.sha) return false;

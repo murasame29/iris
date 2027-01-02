@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Check, ChevronDown, ChevronRight, CircleCheck, CircleX, ClipboardCheck, Copy, Download,
   ExternalLink, FileCode2, GitCommitHorizontal, GitCompareArrows, GitPullRequestDraft, History, ListChecks,
-  LoaderCircle, Maximize2, Minimize2, Square, TriangleAlert, X,
+  LoaderCircle, Maximize2, Minimize2, Square, Target, TriangleAlert, X,
 } from "lucide-react";
 import type { ReviewRun } from "../../poc/web/types.ts";
 import { useLocale } from "./locale.tsx";
@@ -31,7 +31,8 @@ export function Status({ run }: { run: ReviewRun }) {
     succeeded: run.approved ? t("承認済み", "Approved") :
       run.runtime === "flowers" && run.checks.at(-1)?.tests === 4 ? t("検査成功", "Checks passed") :
       run.repository ? t("静的検査成功", "Static checks passed") : t("CI 成功", "CI passed"),
-    failed: t("失敗", "Failed"), cancelled: t("停止済み", "Stopped"), running: t("実行中", "Running"),
+    failed: run.failure === "incomplete" ? t("目標未達", "Goal not met") : t("失敗", "Failed"),
+    cancelled: t("停止済み", "Stopped"), running: t("実行中", "Running"),
   }[run.state];
   return <span className={"status " + run.state}><Icon />{text}</span>;
 }
@@ -59,6 +60,36 @@ function syntax(line: string) {
     i % 2 ? <span key={i} className={s === "add" ? "fn" : "keyword"}>{s}</span> : s);
 }
 
+function GoalProgress({ run }: { run: ReviewRun }) {
+  const { t } = useLocale();
+  const goal = run.goal;
+  if (!goal || run.harness !== "kiro-cli") return null;
+  const { summary, turn, limit, remaining, criteria } = goal;
+  const stage = run.failure === "incomplete" ? "incomplete" : goal.stage;
+  const label = {
+    planning: t("完了条件を整理中", "Planning"),
+    editing: t("ファイルを編集中", "Editing"),
+    verifying: t("完了条件を確認中", "Verifying"),
+    met: t("目標達成", "Goal met"),
+    incomplete: t("目標未達", "Goal not met"),
+  }[stage];
+  const terminal = stage === "met" || stage === "incomplete";
+  return <section className="goal-progress" aria-label={t("目標の進捗", "Goal progress")}>
+    <div className="goal-line" role="status">
+      <Target />{!terminal && <strong>{t("目標", "Goal")}</strong>}
+      {(terminal || run.state === "running") && <span className={stage === "met" ? "plus" : stage === "incomplete" ? "minus" : ""}>{label}</span>}
+      <small>{t("モデル呼び出し " + turn + "/" + limit + " 回", turn + "/" + limit + " model calls")}</small>
+    </div>
+    {typeof summary === "string" && summary && <bdi dir="auto">{summary}</bdi>}
+    {remaining !== undefined && <small className="goal-remaining">{t("日本語の残り " + remaining + " 行",
+      remaining === 1 ? "1 line of Japanese left" : remaining + " lines of Japanese left")}</small>}
+    {!!criteria?.length && <details>
+      <summary>{t("完了条件", "Acceptance criteria")} ({criteria.length})<ChevronDown /></summary>
+      <ul>{criteria.map((item, i) => <li key={i}><bdi dir="auto">{item}</bdi></li>)}</ul>
+    </details>}
+  </section>;
+}
+
 function LiveMessage({ run }: { run: ReviewRun }) {
   const { t } = useLocale();
   const model = harnesses[run.harness];
@@ -66,7 +97,14 @@ function LiveMessage({ run }: { run: ReviewRun }) {
   if (run.state === "running") {
     switch (run.phase) {
       case "fetch": return t("GitHub の権限と編集対象を確認中…", "Checking GitHub access and the selected file…");
-      case "model": return flowers ? t(model + " の提案を flowers で処理中…", "Processing the " + model + " edit on flowers…") :
+      case "model":
+        if (run.goal?.stage === "planning") return t("Kiro が依頼内容から完了条件を整理しています…",
+          "Kiro is identifying the acceptance criteria…");
+        if (run.goal?.stage === "verifying") return t("Kiro が修正案を完了条件と照合しています…",
+          "Kiro is checking the proposed edit against the criteria…");
+        if (run.goal?.stage === "editing") return t("Kiro が目標に沿ってファイルを編集しています…",
+          "Kiro is editing the file to meet the goal…");
+        return flowers ? t(model + " の提案を flowers で処理中…", "Processing the " + model + " edit on flowers…") :
         t(model + " で編集中…", "Editing with " + model + "…");
       case "check": return flowers ? t("flowers の Sandbox で検査中…", "Checking the file in a Sandbox on flowers…") :
         t("静的検査を実行中…", "Running static checks…");
@@ -77,6 +115,11 @@ function LiveMessage({ run }: { run: ReviewRun }) {
   if (run.state === "cancelled") return t("実行を停止しました。", "The run was stopped.");
   if (run.state === "failed") {
     switch (run.failure) {
+      case "incomplete": return run.harness === "ollama"
+        ? t("日本語が残っているため、英訳を完了できませんでした。範囲を絞って再実行してください。",
+          "Some Japanese text remains. Try translating a smaller section at a time.")
+        : t("時間と呼び出し回数の上限内に、すべての完了条件を満たしたと確認できませんでした。依頼の範囲を絞って再実行してください。",
+          "Kiro could not verify all acceptance criteria within the time and call limits. Try again with a narrower task.");
       case "sensitive": return t("元ファイルまたは修正案に認証情報らしき文字列があり、処理を停止しました。",
         "Stopped because the source or proposed edit may contain credentials.");
       case "access": return t("GitHub の権限またはベース SHA を確認できません。アカウントとブランチを確認してください。",
@@ -226,7 +269,8 @@ export function Review({ run, history, select, tab, change, expand, expanded, ap
         disabled={!enabled || !verified} onClick={approve}>{run.approved ? <ClipboardCheck /> : <GitPullRequestDraft />}
         {run.approved ? t("承認内容を表示", "View approval") :
           run.repository ? t("変更を確認", "Review changes") : t("Draft PR を確認", "Review draft PR")}</button>}
-      {run.state !== "succeeded" && <span className="subtle">{run.runtime === "flowers" ?
+      {run.state !== "succeeded" && <span className="subtle">{run.failure === "incomplete" ?
+        t("完了条件を満たすまで承認できません", "Approval requires meeting all criteria") : run.runtime === "flowers" ?
         t("承認には編集後の検査の成功が必要です", "Approval requires passing checks on the edit") : run.repository ?
         t("承認には静的検査の成功が必要です", "Approval requires passing static checks") :
         t("承認にはテストの成功が必要です", "Approval requires passing CI")}</span>}
@@ -303,8 +347,9 @@ export function Conversation({ run, first, latest, inspect }: {
         <code title={run.continuedFrom ?? run.baseSha}>{short(run.continuedFrom ?? run.baseSha)}</code>
       </p> : <p>{t("隔離環境で ", "Testing ")}<code>add.js</code>
         {t(" の不具合を再現します。", " in isolation to reproduce the bug.")}</p>}
+      {repo && <GoalProgress run={run} />}
       <ol>{steps.map((step, i) => <li key={i}>{step}</li>)}
-        {run.state === "running" && <li><span role="status"><LoaderCircle className="spin" />
+        {run.state === "running" && !(run.goal && run.phase === "model") && <li><span role="status"><LoaderCircle className="spin" />
           {repo ? <LiveMessage run={run} /> : t("検証中…", "Running tests…")}</span></li>}
       </ol>
       {run.state === "succeeded" && last ? <>
