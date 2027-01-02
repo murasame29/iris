@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	irisv1 "github.com/murasame29/iris/controlplane/api/v1alpha1"
@@ -17,6 +18,7 @@ import (
 func main() {
 	image := flag.String("sandbox-image", "", "default sandbox image pinned by digest (required)")
 	runtimeClass := flag.String("sandbox-runtime-class", "", "RuntimeClass for the default profile (empty uses the cluster default)")
+	namespace := flag.String("namespace", "", "watch only this namespace (empty watches every namespace)")
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New())
@@ -44,7 +46,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{Scheme: scheme})
+	options := ctrl.Options{Scheme: scheme}
+	if *namespace != "" {
+		options.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{*namespace: {}}}
+	}
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), options)
 	if err != nil {
 		log.Error(err, "manager")
 		os.Exit(1)
