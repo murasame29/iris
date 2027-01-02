@@ -1,0 +1,19 @@
+image:
+  repository: ghcr.io/murasame29/iris-controlplane
+  # 公開時に取得した sha256:... を指定する。
+  digest: ""
+
+# 固定課題用。Go の envtest と同じ BusyBox を使う。
+sandboxImage:
+  repository: registry.k8s.io/e2e-test-images/busybox
+  digest: sha256:a9155b13325b2abef48e71de77bb8ac015412a566829f621d06bfae5c699b1b9
+
+runNamespace: iris-runs
+ownerID: "" # GitHub の数値 ID を文字列で指定する。
+database:
+  secretName: iris-database # key: url
+
+# 修正ループを使う場合だけ両方指定する。
+gitea:
+  url: ""
+  secretName: "" # key: token

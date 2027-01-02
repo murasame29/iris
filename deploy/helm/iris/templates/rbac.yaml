@@ -1,0 +1,55 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-controller
+  namespace: {{ .Values.runNamespace | quote }}
+rules:
+  - apiGroups: ["iris.murasame29.dev"]
+    resources: ["runs"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["iris.murasame29.dev"]
+    resources: ["runs/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["iris.murasame29.dev"]
+    resources: ["runs/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-api
+  namespace: {{ .Values.runNamespace | quote }}
+rules:
+  - apiGroups: ["iris.murasame29.dev"]
+    resources: ["tasks"]
+    verbs: ["get", "create"]
+  - apiGroups: ["iris.murasame29.dev"]
+    resources: ["runs"]
+    verbs: ["get", "create", "patch"]
+{{- range $component := list "controller" "api" }}
+{{- $name := printf "%s-%s" $.Release.Name $component }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Values.runNamespace | quote }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+{{- end }}
