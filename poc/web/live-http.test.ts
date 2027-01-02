@@ -190,3 +190,13 @@ test("replayed starts cannot launch a second model turn, including after an ambi
   assert.equal((await post(own, body, unknown)).status, 409);
   assert.equal(starts, 2);
 });
+
+test("credential-shaped instructions are rejected before creating a Task without echoing the match", async () => {
+  const { calls, credentials, post } = setup();
+  const own = await credentials();
+  const value = "Bearer " + "x".repeat(28);
+  const blocked = await post(own, { ...request, instruction: value });
+  assert.equal(blocked.status, 422);
+  assert.deepEqual(await blocked.json(), { error: "sensitive" });
+  assert.deepEqual(calls, []);
+});

@@ -353,3 +353,38 @@ test("a cancelled viewer does not revoke other requests but a lost permission pe
     } finally { await session.close(); }
   });
 });
+
+test("reject credential-shaped instructions, source and model output before persistence or disclosure", integration, async () => {
+  await withTestDatabase(async pool => {
+    const { state, deps } = simulate();
+    const dummy = "Bearer " + "z".repeat(30);
+    const open = deps.open;
+    deps.open = async (r, s) => {
+      const workspace = await open(r, s);
+      return { ...workspace, read: path => state.fault === "source" ? dummy : workspace.read(path) };
+    };
+    deps.kiro = () => ({
+      billing: "included",
+      async run() {
+        state.editors.push("kiro-cli");
+        return { kind: "replacement", text: dummy };
+      },
+    });
+    const session = await liveSession(pool, names, true, signal, deps);
+    try {
+      assert.equal(await session.start({ ...input, instruction: dummy }), undefined);
+      assert.equal((await pool.query("SELECT id FROM iris_tasks")).rowCount, 0);
+      for (state.fault of ["source", "output"]) {
+        const id = await session.start({ ...input, harness: "kiro-cli" });
+        assert.ok(id);
+        const run = await finished(session, id);
+        assert.equal(run.state, "failed");
+        assert.equal(run.failure, "sensitive");
+        assert.ok(!JSON.stringify(run).includes(dummy));
+      }
+      assert.deepEqual(state.editors, ["kiro-cli"]);
+      assert.deepEqual(state.parents, []);
+      assert.equal(state.checks, 0);
+    } finally { await session.close(); }
+  });
+});

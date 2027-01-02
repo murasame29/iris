@@ -10,7 +10,7 @@ import { reviewStore, type Review } from "../../packages/internal-git/review.ts"
 import { githubCatalog, type Repository } from "../../packages/repositories/github.ts";
 import { taskStore, type RunRef } from "../../packages/tasks/store.ts";
 import { checkSource, CleanupError } from "../ci/isolated.ts";
-import { kiroEditor } from "../harness/kiro-edit.ts";
+import { containsCredential, kiroEditor } from "../harness/kiro-edit.ts";
 import { ollamaEditor } from "../harness/ollama-edit.ts";
 import type { LiveConfig, LiveStart, ReviewRun } from "./types.ts";
 
@@ -131,6 +131,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
         workspace ??= await deps.open(repo, s);
         s.throwIfAborted();
         const file = { path, source: workspace.read(path) };
+        if (containsCredential(file.source)) { run.failure = "sensitive"; return false; }
         const request = await store.getRequest(ref);
         const bound = await pool.query(
           `SELECT 1 FROM iris_live_inputs WHERE run_id = $1 AND task_id = $2 AND base_sha = $3
@@ -148,6 +149,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
           grantIncluded: async id => kiro && id === "kiro-cli",
           async accept(edit, until) {
             if (edit.kind !== "replacement" || !workspace || !await authorized(until)) return false;
+            if (containsCredential(edit.text)) { run.failure = "sensitive"; return false; }
             head = workspace.commit(inputSha, path, edit.text);
             return head !== inputSha && head !== repo.sha;
           },
@@ -202,7 +204,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
     } catch {
       await store.cancel(ref).catch(() => false);
       run.state = stop.aborted && !cleanupFailed ? "cancelled" : "failed";
-      if (run.state === "failed") run.failure = denied ? "access" : run.phase === "fetch" ? "repository" : run.phase;
+      if (run.state === "failed") run.failure ??= denied ? "access" : run.phase === "fetch" ? "repository" : run.phase;
     } finally {
       if (!reviews.has(run.id)) {
         try { workspace?.close(); } catch { run.state = "failed"; run.failure = "repository"; }
@@ -218,7 +220,8 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
     const { repoId, path, baseSha, harness, instruction, parentSha, taskId = randomUUID() } = input;
     const repo = repos.find(r => r.id === repoId);
     if (!repo || baseSha !== repo.sha || !config.repositories.find(r => r.id === repoId)?.files.includes(path)
-        || !config.models.includes(harness) || !isHarnessRequest({ harness, instruction })) return;
+        || !config.models.includes(harness) || !isHarnessRequest({ harness, instruction })
+        || containsCredential(instruction) || containsCredential(path)) return;
     const previous = latest(taskId);
     if (input.taskId !== undefined && (!previous || approving.has(previous.id) || previous.repository?.id !== repoId
         || previous.repository.path !== path || previous.baseSha !== baseSha)) return;

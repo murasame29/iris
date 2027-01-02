@@ -12,7 +12,7 @@ export type ReviewRun = {
   readOnly?: true;
   repository?: { id: number; name: string; branch: string; path: string };
   phase?: "fetch" | "model" | "check" | "review";
-  failure?: "access" | "repository" | "model" | "check" | "review";
+  failure?: "sensitive" | "access" | "repository" | "model" | "check" | "review";
   id: string;
   taskId: string;
   title: string;

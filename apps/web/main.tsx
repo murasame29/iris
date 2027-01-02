@@ -115,7 +115,7 @@ function App({ config, expired }: { config: Config; expired(): void }) {
   }, []);
   const [runs, setRuns] = useState<ReviewRun[]>([]);
   const [selected, select] = useState("");
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<boolean | "sensitive">(false);
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -185,6 +185,7 @@ function App({ config, expired }: { config: Config; expired(): void }) {
       }
       const response = await fetch(endpoint + path, { method: "POST", redirect: "error", headers, body: payload });
       if (response.status === 401 || response.status === 403) { expired(); return false; }
+      if (response.status === 422 && live) { setError("sensitive"); return false; }
       if (!response.ok) throw Error();
       if (response.status === 201) {
         choose((await response.json()).id);
@@ -198,7 +199,9 @@ function App({ config, expired }: { config: Config; expired(): void }) {
     } finally { await refresh(); setBusy(false); }
   }
   const alert = offline ? t("ローカルサーバーに接続できません。起動を確認して再読み込みしてください。",
-    "Cannot reach the local server. Check that it is running and reload.") : error ?
+    "Cannot reach the local server. Check that it is running and reload.") : error === "sensitive" ?
+    t("認証情報らしき文字列があるため、送信を止めました。依頼内容とファイル名を確認してください。",
+      "Submission blocked because the instruction or file name may contain credentials.") : error ?
     t("操作を完了できませんでした。最新の実行状態を確認してください。", "Action failed. Check the latest run and try again.") : "";
   const showNav = narrow ? menu : !collapsed;
   const toggle = () => narrow ? setMenu(!menu) : collapse(!collapsed);

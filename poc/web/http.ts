@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
+import { containsCredential } from "../harness/kiro-edit.ts";
 import { isHarnessRequest } from "../../packages/harness/index.ts";
 import type { Start, ReviewRun, LiveConfig, LiveStart } from "./types.ts";
 
@@ -107,6 +108,9 @@ export function localApp(service: Service | LiveService, index: string, launch?:
     if ("config" in service) {
       const request = liveInput(await c.req.json());
       if (!request) return c.body(null, 400);
+      if (containsCredential(request.instruction) || containsCredential(request.path)) {
+        return c.json({ error: "sensitive" }, 422);
+      }
       const key = c.req.header("Idempotency-Key");
       if (!key || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(key)) {
         return c.body(null, 400);

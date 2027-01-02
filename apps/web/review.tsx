@@ -59,6 +59,8 @@ function LiveMessage({ run }: { run: ReviewRun }) {
   if (run.state === "cancelled") return t("実行を停止しました。", "The run was stopped.");
   if (run.state === "failed") {
     switch (run.failure) {
+      case "sensitive": return t("元ファイルまたは修正案に認証情報らしき文字列があり、処理を停止しました。",
+        "Stopped because the source or proposed edit may contain credentials.");
       case "access": return t("GitHub の権限またはベース SHA を確認できません。アカウントとブランチを確認してください。",
         "Could not verify GitHub access or the base SHA. Check the account and branch.");
       case "repository": return t("元のファイルを準備できません。リポジトリとファイルの状態を確認してください。",
