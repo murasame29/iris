@@ -10,6 +10,7 @@ import { reviewStore, type Review } from "../../packages/internal-git/review.ts"
 import { githubCatalog, type Repository } from "../../packages/repositories/github.ts";
 import { taskStore, type RunRef } from "../../packages/tasks/store.ts";
 import { checkSource, CleanupError } from "../ci/isolated.ts";
+import { history } from "../flowers/history.ts";
 import { functional, workflowSha as sandboxSha, type Flowers } from "../flowers/runtime.ts";
 import type { Report } from "../ci/verify.ts";
 import { containsCredential, kiroEditor } from "../harness/kiro-edit.ts";
@@ -23,9 +24,10 @@ const target = (r: Repository) => ({ repoId: r.id, repo: r.name, branch: r.branc
 
 export async function liveSession(pool: Pool, names: string[], kiro: boolean, signal: AbortSignal,
   deps = { catalog: githubCatalog(names), open: openRepository, check: checkSource, kiro: kiroEditor, ollama: ollamaEditor },
-  flowers?: Flowers) {
+  flowers?: Flowers, persistent = false) {
+  if (persistent && !flowers) throw Error("Persistent mode requires flowers");
   const workflowSha = flowers ? sandboxSha : localSha;
-  const runtime = flowers ? { runtime: "flowers" as const } : {};
+  const runtime = flowers ? { runtime: "flowers" as const, ...(persistent && { persistent: true as const }) } : {};
   await flowers?.prepare(signal);
   const store = taskStore(pool);
   const evidence = reviewStore(pool);
@@ -52,6 +54,8 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       config.repositories.push({ id, name, branch, sha, files: [...workspace.files] });
     } finally { workspace.close(); }
   }
+  lifetime.throwIfAborted();
+  const archived = persistent ? await history(pool, repos) : [];
   lifetime.throwIfAborted();
   const runs: ReviewRun[] = [];
   const reviews = new Map<string, { workspace: Workspace; repo: Repository; ci: Review["ci"] }>();
@@ -113,6 +117,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
     const inputSha = run.continuedFrom ?? repo.sha;
     let head = repo.sha;
     let slot: string | undefined;
+    let editorUid: string | undefined;
     let pending: ReturnType<Adapter["execute"]> | undefined;
     let model: Promise<Proposal> | undefined;
     let editing: Promise<string> | undefined;
@@ -199,7 +204,9 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       async create(a, limit, s) {
         if (slot || a.sha !== head) throw Error();
         try {
-          return slot = flowers ? await flowers.create(a.attempt === 0 ? "edit" : "check", limit, s) : randomUUID();
+          slot = flowers ? await flowers.create(a.attempt === 0 ? "edit" : "check", limit, s) : randomUUID();
+          if (a.attempt === 0) editorUid = slot;
+          return slot;
         } catch (error) {
           if (error instanceof CleanupError) cleanupFailed = true;
           throw error;
@@ -240,6 +247,16 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       const saved = await evidence.read(ref);
       if (stop.aborted || saved?.sha !== head || saved.patch !== review.patch || saved.ci.runId !== ci.runId
           || saved.ci.jobId !== ci.jobId || saved.ci.workflowSha !== workflowSha) throw Error();
+      if (flowers) {
+        const before = run.checks[0];
+        if (!editorUid || run.checks.length !== 2 || before.attempt !== 0
+            || before.sha !== inputSha || before.tests !== last.tests || cleanupFailed) throw Error();
+        await pool.query(
+          `INSERT INTO iris_sandbox_runs (run_id, input_sha, sha, baseline_uid, editor_uid,
+            ci_run_id, workflow_sha, tests, before_passed) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [run.id, inputSha, head, before.runId, editorUid, ci.runId, workflowSha, ci.tests, before.passed]);
+        stop.throwIfAborted();
+      }
       reviews.set(run.id, { workspace, repo, ci });
       Object.assign(run, review, { state: "succeeded" });
     } catch {
@@ -323,7 +340,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
 
   async function list(s: AbortSignal) {
     const until = AbortSignal.any([lifetime, s]);
-    const snapshot = structuredClone(runs);
+    const snapshot = structuredClone([...runs, ...archived]);
     const used = repos.filter(repo => snapshot.some(r => r.repository?.id === repo.id));
     const ok = await Promise.all(used.map(repo => permitted(repo, until)));
     if (!until.aborted && ok.every(Boolean)) return snapshot;

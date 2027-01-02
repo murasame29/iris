@@ -388,3 +388,156 @@ test("reject credential-shaped instructions, source and model output before pers
     } finally { await session.close(); }
   });
 });
+
+function simulatedFlowers() {
+  type Flowers = NonNullable<Parameters<typeof liveSession>[5]>;
+  type Stage = Parameters<Flowers["create"]>[0];
+  const simulation = simulate();
+  const { state } = simulation;
+  const active = new Map<string, Stage>();
+  const issued: Record<Stage, string[]> = { baseline: [], edit: [], check: [] };
+  const flowers: Flowers = {
+    async prepare(s) { s.throwIfAborted(); },
+    async create(stage, deadline, s) {
+      s.throwIfAborted();
+      assert.ok(deadline > Date.now());
+      const uid = randomUUID();
+      issued[stage].push(uid);
+      active.set(uid, stage);
+      return uid;
+    },
+    async edit(uid, path, source, candidate, s) {
+      s.throwIfAborted();
+      assert.equal(active.get(uid), "edit");
+      assert.equal(path, input.path);
+      assert.equal(source, state.sources.at(-1));
+      return state.fault === "tampered" ? candidate + "!" : candidate;
+    },
+    async check(uid, stage, sha, name, path, source, s) {
+      s.throwIfAborted();
+      assert.equal(active.get(uid), stage);
+      assert.equal(name, repo.name);
+      assert.equal(path, input.path);
+      if (stage === "check" && state.fault === "revoke") state.access = false;
+      const passed = source === original ? 1 : 2;
+      const runId = state.fault === stage + "-uid" ? randomUUID() : uid;
+      return { sha, runId, tests: 2, passed, exit: 0, status: passed === 2 ? "passed" : "failed",
+        log: ["private sandbox diagnostic"] };
+    },
+    async remove(uid) {
+      const stage = active.get(uid);
+      assert.ok(active.delete(uid));
+      if (state.fault === stage + "-cleanup") throw new CleanupError("private sandbox diagnostic");
+    },
+  };
+  return { ...simulation, flowers, active, issued };
+}
+
+test("persistent flowers restores verified history on restart without prior workspaces or action rights", integration, async () => {
+  await withTestDatabase(async (pool, connect) => {
+    const a = simulatedFlowers();
+    const session = await liveSession(pool, names, false, signal, a.deps, a.flowers, true);
+    let approved: Awaited<ReturnType<typeof finished>>, pending: Awaited<ReturnType<typeof finished>>;
+    try {
+      const id = await session.start(input);
+      assert.ok(id);
+      const first = await finished(session, id);
+      assert.equal(first.runtime, "flowers");
+      assert.ok(first.headSha && first.patch);
+      assert.deepEqual(first.checks, [
+        { sha: repo.sha, runId: a.issued.baseline[0], tests: 2, passed: 1, attempt: 0, success: false },
+        { sha: first.headSha, runId: a.issued.check[0], tests: 2, passed: 2, attempt: 1, success: true },
+      ]);
+      const next = await session.start({ ...input, taskId: first.taskId, parentSha: first.headSha, instruction: "追記" });
+      assert.ok(next);
+      approved = await finished(session, next);
+      assert.ok(approved.headSha && approved.patch);
+      assert.equal(await session.approve(next, approved.headSha, a.issued.check[1]), true);
+      const saved = await pool.query(
+        `SELECT input_sha, sha, baseline_uid, editor_uid, ci_run_id, before_passed
+         FROM iris_sandbox_runs WHERE run_id = $1`, [next]);
+      assert.deepEqual(saved.rows, [{ input_sha: first.headSha, sha: approved.headSha, baseline_uid: a.issued.baseline[1],
+        editor_uid: a.issued.edit[1], ci_run_id: a.issued.check[1], before_passed: 2 }]);
+      const unapproved = await session.start({ ...input, instruction: "承認を保留" });
+      assert.ok(unapproved);
+      pending = await finished(session, unapproved);
+      assert.ok(pending.headSha && pending.patch);
+      assert.equal(a.state.checks, 0);
+      assert.equal(a.active.size, 0);
+    } finally { await session.close(); }
+    assert.equal(a.state.open, 0);
+
+    const transient = simulatedFlowers();
+    await assert.rejects(liveSession(pool, names, false, signal, transient.deps, undefined, true));
+    const temporary = await liveSession(pool, names, false, signal, transient.deps, transient.flowers);
+    try { assert.deepEqual(await temporary.list(signal), []); }
+    finally { await temporary.close(); }
+
+    const b = simulatedFlowers(), fresh = connect();
+    try {
+      const restarted = await liveSession(fresh, names, false, signal, b.deps, b.flowers, true);
+      try {
+        const runs = await restarted.list(signal);
+        assert.ok(runs);
+        assert.equal(runs.length, 3);
+        assert.ok(runs.every(run => run.archived && run.readOnly && run.runtime === "flowers" && run.state === "succeeded"));
+        const [latest, restored] = runs;
+        assert.equal(latest.id, pending.id);
+        assert.equal(latest.approved, false);
+        assert.equal(restored.id, approved.id);
+        assert.equal(restored.approved, true);
+        assert.equal(restored.continuedFrom, approved.continuedFrom);
+        assert.equal(restored.patch, approved.patch);
+        assert.deepEqual(restored.checks, approved.checks);
+        assert.doesNotMatch(JSON.stringify(runs), /private sandbox diagnostic/);
+        for (const run of [latest, restored]) {
+          assert.equal(await restarted.approve(run.id, run.headSha!, run.checks[1].runId), false);
+          assert.equal(await restarted.start({ ...input, taskId: run.taskId, parentSha: run.headSha }), undefined);
+          assert.equal(await restarted.cancel(run.id), false);
+        }
+        assert.deepEqual(b.state.editors, []);
+        assert.deepEqual(b.issued, { baseline: [], edit: [], check: [] });
+        assert.equal((await fresh.query("SELECT id FROM iris_draft_approvals WHERE state = 'consumed'")).rowCount, 1);
+        b.state.access = false;
+        assert.equal(await restarted.list(signal), undefined);
+        b.state.access = true;
+        assert.equal(await restarted.list(signal), undefined);
+        assert.equal(await restarted.start(input), undefined);
+      } finally { await restarted.close(); }
+    } finally { await fresh.end(); }
+    assert.equal(b.state.open, 0);
+  });
+});
+
+test("mismatched Sandbox UIDs, changed edits, unconfirmed cleanup and access loss cannot publish flowers evidence", integration, async () => {
+  await withTestDatabase(async pool => {
+    for (const fault of ["baseline-uid", "check-uid", "tampered", "baseline-cleanup", "edit-cleanup", "check-cleanup", "revoke"]) {
+      const { state, deps, flowers, active, issued } = simulatedFlowers();
+      state.fault = fault;
+      const session = await liveSession(pool, names, false, signal, deps, flowers, true);
+      try {
+        assert.deepEqual(await session.list(signal), []);
+        const id = await session.start(input);
+        assert.ok(id);
+        if (fault === "revoke") {
+          for (let i = 0; state.access && i < 500; i++) await delay(10);
+          assert.equal(state.access, false);
+          assert.equal(await session.list(signal), undefined);
+        } else {
+          const run = await finished(session, id);
+          assert.equal(run.state, "failed", fault);
+          assert.equal(run.patch, undefined);
+          assert.doesNotMatch(JSON.stringify(run), /private sandbox diagnostic/);
+        }
+      } finally { await session.close(); }
+      assert.equal(state.open, 0);
+      assert.equal(active.size, 0);
+      assert.equal(state.checks, 0);
+      assert.equal(issued.baseline.length, 1);
+      if (fault.startsWith("baseline-")) assert.deepEqual(state.editors, []);
+      if (fault.startsWith("check-") || fault === "revoke") assert.equal(issued.check.length, 1);
+      assert.equal((await pool.query("SELECT run_id FROM iris_sandbox_runs")).rowCount, 0, fault);
+      assert.equal((await pool.query("SELECT run_id FROM iris_reviews")).rowCount, 0, fault);
+    }
+  });
+});

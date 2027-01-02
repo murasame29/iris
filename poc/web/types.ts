@@ -8,6 +8,8 @@ export type Start = {
 };
 
 export type ReviewRun = {
+  archived?: true;
+  persistent?: true;
   runtime?: "flowers";
   continuedFrom?: string;
   readOnly?: true;
@@ -32,7 +34,7 @@ export type ReviewRun = {
 };
 
 export type LiveRepo = { id: number; name: string; branch: string; sha: string; files: string[] };
-export type LiveConfig = { mode: "github"; runtime?: "flowers"; repositories: LiveRepo[]; models: ("ollama" | "kiro-cli")[] };
+export type LiveConfig = { mode: "github"; persistent?: true; runtime?: "flowers"; repositories: LiveRepo[]; models: ("ollama" | "kiro-cli")[] };
 export type Config = { mode: "fixture" } | LiveConfig;
 export type LiveTarget = { repoId: number; baseSha: string; path: string };
 export type LiveStart = LiveTarget & {
