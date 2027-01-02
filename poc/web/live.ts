@@ -17,7 +17,24 @@ import { containsCredential, kiroEditor } from "../harness/kiro-edit.ts";
 import { ollamaEditor } from "../harness/ollama-edit.ts";
 import type { LiveConfig, LiveStart, ReviewRun } from "./types.ts";
 
-type Workspace = Awaited<ReturnType<typeof openRepository>>;
+type LocalWorkspace = Awaited<ReturnType<typeof openRepository>>;
+type MaybeAsync<T> = T | Promise<T>;
+export type Workspace = {
+  files: string[];
+  read(path: string): MaybeAsync<string>;
+  review(sha: string): MaybeAsync<ReturnType<LocalWorkspace["review"]>>;
+  commit(expectedHead: string, path: string, candidate: string): MaybeAsync<string>;
+  close(): MaybeAsync<void>;
+};
+type Editor = (file: { path: string; source: string; workspace: Workspace },
+  authorize: Parameters<typeof kiroEditor>[1]) => ReturnType<typeof kiroEditor>;
+export type LiveDependencies = {
+  catalog: ReturnType<typeof githubCatalog>;
+  open(repo: Repository, signal: AbortSignal): Promise<Workspace>;
+  kiro: Editor;
+  ollama: Editor;
+  check: typeof checkSource;
+};
 type Work = { ref: RunRef; stop: AbortController; done: Promise<void> };
 const localSha = createHash("sha1").update(readFileSync(new URL("../ci/isolated.ts", import.meta.url))).digest("hex");
 const target = (r: Repository) => ({ repoId: r.id, repo: r.name, branch: r.branch, baseSha: r.sha });
@@ -57,7 +74,7 @@ async function saveReview(pool: Pool, review: Review, sandbox: SandboxRecord | u
 }
 
 export async function liveSession(pool: Pool, names: string[], kiro: boolean, signal: AbortSignal,
-  deps = { catalog: githubCatalog(names), open: openRepository, check: checkSource, kiro: kiroEditor, ollama: ollamaEditor },
+  deps: LiveDependencies = { catalog: githubCatalog(names), open: openRepository, check: checkSource, kiro: kiroEditor, ollama: ollamaEditor },
   flowers?: Flowers, persistent = false) {
   if (persistent && !flowers) throw Error("Persistent mode requires flowers");
   const workflowSha = flowers ? sandboxSha : localSha;
@@ -86,7 +103,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
     try {
       if (!workspace.files.length || !await permitted(repo, lifetime)) throw Error("Repository changed");
       config.repositories.push({ id, name, branch, sha, files: [...workspace.files] });
-    } finally { workspace.close(); }
+    } finally { await workspace.close(); }
   }
   lifetime.throwIfAborted();
   const archived = persistent ? await history(pool, repos) : [];
@@ -105,7 +122,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       const run = await store.getRun(draft);
       const saved = await evidence.read(draft);
       if (!run || !saved || !eligible(draft.taskId, draft.runId)) return;
-      const { baseSha, headSha, patch } = review.workspace.review(draft.sha);
+      const { baseSha, headSha, patch } = await review.workspace.review(draft.sha);
       if (baseSha !== review.repo.sha || saved.patch !== patch || latest(draft.taskId)?.patch !== patch) return;
       return { run, headSha, target: target(review.repo), ci: saved.ci };
     },
@@ -118,7 +135,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
 
   async function discard(id: string) {
     await approvals.cancel(id, ownerId);
-    reviews.get(id)?.workspace.close();
+    await reviews.get(id)?.workspace.close();
     reviews.delete(id);
   }
 
@@ -135,7 +152,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
         attempt: 1, sha: headSha, ciRunId, ciJobId: ci.jobId, workflowSha, tests: ci.tests })) return false;
       if (!await approvals.consume(id, ownerId, () => eligible(run.taskId, id)) || !eligible(run.taskId, id)) return false;
       // Local acknowledgment only. No push, remote branch creation or PR.
-      review.workspace.close();
+      await review.workspace.close();
       reviews.delete(id);
       run.approved = true;
       return true;
@@ -186,7 +203,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       if (a.attempt === 0) {
         workspace ??= await deps.open(repo, s);
         s.throwIfAborted();
-        const file = { path, source: workspace.read(path) };
+        const file = { path, source: await workspace.read(path), workspace };
         if (containsCredential(file.source)) { run.failure = "sensitive"; return false; }
         const request = await store.getRequest(ref);
         const bound = await pool.query(
@@ -219,17 +236,17 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
             if (containsCredential(edit.text)) { run.failure = "sensitive"; return false; }
             const text = flowers ? await (editing = flowers.edit(uid, path, file.source, edit.text, until)) : edit.text;
             if (text !== edit.text || until.aborted || (flowers && !await authorized(until))) return false;
-            head = workspace.commit(inputSha, path, text);
+            head = await workspace.commit(inputSha, path, text);
             return head !== inputSha && head !== repo.sha;
           },
         });
         return result === "accepted" ? "proposed" : false;
       }
       if (!workspace || a.attempt !== 1 || head === repo.sha) return false;
-      const verified = workspace.review(head);
+      const verified = await workspace.review(head);
       if (verified.headSha !== a.sha || verified.baseSha !== repo.sha) return false;
       if (flowers && !await authorized(s)) return false;
-      const source = workspace.read(path);
+      const source = await workspace.read(path);
       const report = flowers ? await flowers.check(uid, "check", head, repo.name, path, source, s)
         : await deps.check(head, path, source, s);
       return await current(s) && saveCheck(report, 1, a.sha, flowers ? uid : undefined);
@@ -273,7 +290,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       const last = run.checks.at(-1);
       if (result !== "succeeded" || last?.attempt !== 1 || !last.success || last.sha !== head || stop.aborted) throw Error();
       run.phase = "review";
-      const review = workspace.review(head);
+      const review = await workspace.review(head);
       const ci: Review["ci"] = { sha: head, runId: last.runId, jobId: randomUUID(), workflowSha,
         tests: last.tests, passed: last.passed, conclusion: "success", exit: 0 };
       if (review.headSha !== head || review.baseSha !== repo.sha || !await access(stop)) throw Error();
@@ -294,7 +311,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       if (run.state === "failed") run.failure ??= denied ? "access" : run.phase === "fetch" ? "repository" : run.phase;
     } finally {
       if (!reviews.has(run.id)) {
-        try { workspace?.close(); } catch { run.state = "failed"; run.failure = "repository"; }
+        try { await workspace?.close(); } catch { run.state = "failed"; run.failure = "repository"; }
       }
       delete run.phase;
       run.endedAt = Date.now();
@@ -326,7 +343,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       if (!await permitted(repo, lifetime) || lifetime.aborted) return;
       if (parent && previous && parentSha) {
         const saved = await evidence.read({ ownerId, taskId, runId: previous.id });
-        const git = parent.workspace.review(parentSha);
+        const git = await parent.workspace.review(parentSha);
         if (git.headSha !== parentSha || git.baseSha !== baseSha || saved?.sha !== parentSha
             || saved.patch !== git.patch || saved.patch !== previous.patch || saved.ci.runId !== parent.ci.runId) return;
       }

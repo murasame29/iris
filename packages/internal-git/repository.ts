@@ -19,7 +19,7 @@ function check(value: unknown): asserts value {
   if (!value) throw Error("Invalid repository or edit");
 }
 
-function eligible(path: string) {
+export function eligible(path: string) {
   return path.length <= 240 && /^(?:[a-z0-9_-][a-z0-9._-]*\/)*[a-z0-9_-][a-z0-9._-]*\.(?:md|txt|ts|js)$/i.test(path)
     && !/(?:^|[./_-])(?:lock|lockfile|vendor|vendored|dist|build|out|coverage|generated|min|node_modules|target)(?:$|[./_-])/i.test(path)
     && !/(?:secret|credential|password|passwd|private|token|api[._-]?key|id_rsa|id_ed25519|\.pem\b|(?:^|[./_-])(?:env|keys?|auth|certs?)[./_-])/i.test(path);
