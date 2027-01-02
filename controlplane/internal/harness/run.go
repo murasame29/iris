@@ -61,7 +61,11 @@ func Run(ctx context.Context, dir string, driver Driver, instruction string, cur
 		return errInput
 	}
 	defer root.Close()
-	files, err := snapshot(ctx, root)
+	sources, err := snapshot(ctx, root)
+	if err != nil {
+		return err
+	}
+	files, err := selectFiles(instruction, sources)
 	if err != nil {
 		return err
 	}

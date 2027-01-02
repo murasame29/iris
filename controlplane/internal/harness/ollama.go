@@ -105,13 +105,20 @@ func (o Ollama) Propose(ctx context.Context, in Input) (Proposal, error) {
 	return p, nil
 }
 
+func userPrompt(instruction string, files map[string]string) ([]byte, error) {
+	return json.Marshal(map[string]any{"instruction": instruction, "files": files}, json.Deterministic(true))
+}
+
 func chatRequest(in Input) ([]byte, error) {
 	if !validInstruction(in.Instruction) || len(in.files) == 0 {
 		return nil, errInput
 	}
-	data, err := json.Marshal(map[string]any{"instruction": in.Instruction, "files": in.files}, json.Deterministic(true))
-	if err != nil || len(systemPrompt)+len(data) > maxPrompt {
+	data, err := userPrompt(in.Instruction, in.files)
+	if err != nil {
 		return nil, errInput
+	}
+	if len(systemPrompt)+len(data) > maxPrompt {
+		return nil, errPromptTooLarge
 	}
 	return json.Marshal(map[string]any{
 		"model": ollamaModel, "stream": false, "format": "json",

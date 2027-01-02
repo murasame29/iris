@@ -36,7 +36,11 @@ func testInput() Input {
 }
 
 func TestOllamaChat(t *testing.T) {
-	dir := workspace(t, map[string]string{"a": "old", ".git/config": "hidden", ".env": "hidden"})
+	const instruction = "note.mdを修正"
+	readme := strings.Repeat("x", 15221)
+	dir := workspace(t, map[string]string{
+		"note.md": "old", "README.md": readme, ".git/config": "hidden", ".env": "hidden",
+	})
 	var calls atomic.Int32
 	o := server(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
@@ -67,20 +71,21 @@ func TestOllamaChat(t *testing.T) {
 				Instruction string            `json:"instruction"`
 				Files       map[string]string `json:"files"`
 			}
-			if json.Unmarshal([]byte(body.Messages[1]["content"]), &dataIn) != nil || dataIn.Instruction != "修正" ||
-				len(dataIn.Files) != 1 || dataIn.Files["a"] != "old" {
+			if json.Unmarshal([]byte(body.Messages[1]["content"]), &dataIn) != nil || dataIn.Instruction != instruction ||
+				len(dataIn.Files) != 1 || dataIn.Files["note.md"] != "old" {
 				t.Error("モデルに渡す本文が不正")
 			}
-			reply := chatJSON(answer)
+			reply := chatJSON(`{"files":[{"path":"note.md","content":"new"}]}`)
 			io.WriteString(w, reply+strings.Repeat(" ", maxResponse-len(reply)))
 		default:
 			t.Error("余分なリクエスト")
 		}
 	})
-	if err := Run(deadline(t), dir, o, "修正", allow); err != nil {
+	if err := Run(deadline(t), dir, o, instruction, allow); err != nil {
 		t.Fatal(err)
 	}
-	checkFile(t, dir, "a", "new")
+	checkFile(t, dir, "note.md", "new")
+	checkFile(t, dir, "README.md", readme)
 }
 
 func TestOllamaRejectsInvalidResponses(t *testing.T) {
@@ -166,7 +171,7 @@ func TestOllamaRefusesUnsafeRequest(t *testing.T) {
 	o := server(t, func(http.ResponseWriter, *http.Request) { t.Error("プロンプトの検査前に接続した") })
 	in := testInput()
 	in.files["a"] = strings.Repeat("\n", maxPrompt/2)
-	if _, err := o.Propose(deadline(t), in); !errors.Is(err, errInput) {
+	if _, err := o.Propose(deadline(t), in); !errors.Is(err, errPromptTooLarge) {
 		t.Fatal("エスケープ後に上限を超えたプロンプトを送信した")
 	}
 }

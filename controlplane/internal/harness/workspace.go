@@ -11,8 +11,13 @@ import (
 
 var sensitivePath = regexp.MustCompile(`(?i)secret|credential|password|passwd|private|token|api[._-]?key|id_rsa|id_ed25519|\.pem\b|(?:^|[./_-])(?:env|keys?|auth|certs?)(?:[./_-]|$)`)
 
-func snapshot(ctx context.Context, root *os.Root) (map[string]string, error) {
-	files := make(map[string]string)
+type sourceFile struct {
+	path, content string
+	tooLarge      bool
+}
+
+func snapshot(ctx context.Context, root *os.Root) ([]sourceFile, error) {
+	var files []sourceFile
 	remaining := 8 << 20
 	entries := 0
 	err := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
@@ -43,7 +48,7 @@ func snapshot(ctx context.Context, root *os.Root) (map[string]string, error) {
 			return errInput
 		}
 		defer f.Close()
-		data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+		data, err := io.ReadAll(io.LimitReader(f, maxPrompt+1))
 		if err != nil {
 			return errInput
 		}
@@ -51,8 +56,10 @@ func snapshot(ctx context.Context, root *os.Root) (map[string]string, error) {
 		if remaining < 0 {
 			return errInput
 		}
-		if len(data) <= maxBytes && validText(string(data)) {
-			files[path] = string(data)
+		if len(data) > maxPrompt {
+			files = append(files, sourceFile{path: path, tooLarge: true})
+		} else if validText(string(data)) {
+			files = append(files, sourceFile{path: path, content: string(data)})
 		}
 		return nil
 	})
