@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { Attempt, RunRef } from "../tasks/store.ts";
 import { validId } from "./draft.ts";
 
@@ -27,7 +27,7 @@ export function isReview(value: unknown): value is Review {
     && ci.tests > 0 && ci.passed === ci.tests;
 }
 
-export function reviewStore(pool: Pool) {
+export function reviewStore(pool: Pool | PoolClient) {
   async function record(input: Review) {
     if (!isReview(input)) return false;
     const { ownerId, taskId, runId, attempt, sha, baseSha, patch, ci } = input;

@@ -65,6 +65,97 @@ test("an uncertain reservation or final write never returns permission to submit
   }
 });
 
+test("the final guard runs under the exact claim lock, after all external checks, and fails closed", async () => {
+  for (const mode of ["ok", "revoked", "cancelled", "throw", "commit", "rollback"]) {
+    const events: string[] = [];
+    const pool = {
+      async query(sql: string) {
+        return sql.includes("RETURNING") ? { rows: [{ ...draft, revision: "99" }] } : { rowCount: 1 };
+      },
+      async connect() {
+        events.push("connect");
+        return {
+          async query(sql: string, params?: string[]) {
+            if (sql.startsWith("SELECT") || sql.startsWith("UPDATE")) {
+              assert.match(sql, /state = 'checking' AND xmin::text = \$3/);
+              assert.deepEqual(params?.slice(0, 3), ["id", owner, "99"]);
+              if (sql.startsWith("SELECT")) {
+                assert.match(sql, /FOR UPDATE$/);
+                events.push("lock");
+                return { rowCount: mode === "cancelled" ? 0 : 1 };
+              }
+              events.push(params![3]);
+              return { rowCount: 1 };
+            }
+            events.push(sql);
+            if ((sql === "COMMIT" && mode === "commit") || (sql === "ROLLBACK" && mode === "rollback")) throw Error();
+          },
+          release(discard: boolean) { events.push(discard ? "discard" : "release"); },
+        };
+      },
+    };
+    const gate = persistentApprovals(pool as unknown as Pool, {
+      async current() { events.push("current"); return live; },
+      async canWrite() { events.push("permission"); return true; },
+    });
+    const result = await gate.consume("id", owner, () => {
+      events.push("guard");
+      if (mode === "throw" || mode === "rollback") throw Error("private");
+      return mode !== "revoked";
+    });
+    assert.deepEqual(result, mode === "ok" ? draft : undefined);
+    const expected = ["current", "permission", "current", "connect", "BEGIN", "lock"];
+    if (mode !== "cancelled") expected.push("guard");
+    if (["ok", "revoked", "commit"].includes(mode)) expected.push(mode === "revoked" ? "denied" : "consumed", "COMMIT");
+    if (mode !== "ok" && mode !== "revoked") expected.push("ROLLBACK");
+    assert.deepEqual(events, [...expected, mode === "rollback" ? "discard" : "release"]);
+  }
+});
+
+test("PostgreSQL denies an approval revoked while the final check waits for its row lock", postgres, async () => {
+  await withTestDatabase(async (pool, connect) => {
+    assert.ok(await (await setup(pool)).finish(fix, "succeeded"));
+    const blocker = await pool.connect();
+    const worker = connect();
+    try {
+      const pid = (await worker.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      await blocker.query("BEGIN");
+      const blockerPid = (await blocker.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      const gate = persistentApprovals(worker, {
+        ...checks,
+        async canWrite() {
+          const held = await blocker.query(
+            "SELECT 1 FROM iris_draft_approvals WHERE id = 'locked' AND state = 'checking' FOR UPDATE");
+          return held.rowCount === 1;
+        },
+      });
+      assert.ok(await gate.register("locked", draft));
+      let allowed = true, blocked = false, calls = 0;
+      const pending = gate.consume("locked", owner, () => { calls++; return allowed; });
+      const limit = Date.now() + 3000;
+      while (!blocked && Date.now() < limit) {
+        const status = await pool.query("SELECT $1::int = ANY(pg_blocking_pids($2::int)) AS waiting", [blockerPid, pid]);
+        blocked = status.rows[0].waiting;
+        if (!blocked) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.ok(blocked);
+      assert.equal(calls, 0);
+      allowed = false;
+      await blocker.query("ROLLBACK");
+      assert.equal(await pending, undefined);
+      assert.equal(calls, 1);
+      assert.deepEqual((await pool.query("SELECT state FROM iris_draft_approvals")).rows, [{ state: "denied" }]);
+      assert.equal(await gate.consume("locked", owner, () => true), undefined);
+      const fresh = persistentApprovals(worker, checks);
+      assert.ok(await fresh.register("fresh", draft));
+      assert.deepEqual(await fresh.consume("fresh", owner, () => true), draft);
+    } finally {
+      blocker.release(true);
+      await worker.end();
+    }
+  });
+});
+
 test("PostgreSQL binds the owner and successful revision, then allows one consumer across connections", postgres, async () => {
   await withTestDatabase(async (pool, connect) => {
     const store = await setup(pool);

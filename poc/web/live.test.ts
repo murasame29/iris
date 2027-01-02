@@ -541,3 +541,46 @@ test("mismatched Sandbox UIDs, changed edits, unconfirmed cleanup and access los
     }
   });
 });
+
+test("shutdown while the Sandbox evidence INSERT waits rolls back both records and leaves no archived Run", integration, async () => {
+  await withTestDatabase(async (pool, connect) => {
+    const a = simulatedFlowers();
+    const stop = new AbortController();
+    const session = await liveSession(pool, names, false, stop.signal, a.deps, a.flowers, true);
+    try {
+      const blocker = await pool.connect();
+      try {
+        await blocker.query("BEGIN");
+        // Permit reads, but hold the RowExclusiveLock requested by the pending INSERT.
+        await blocker.query("LOCK TABLE iris_sandbox_runs IN SHARE MODE");
+        assert.ok(await session.start(input));
+        let waiting = false;
+        for (let i = 0; !waiting && i < 500; i++) {
+          const locks = await blocker.query(
+            `SELECT 1 FROM pg_catalog.pg_locks
+             WHERE relation = 'iris_sandbox_runs'::regclass AND mode = 'RowExclusiveLock'
+               AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+          waiting = locks.rowCount === 1;
+          if (!waiting) await delay(10);
+        }
+        assert.ok(waiting, "Sandbox evidence INSERT did not reach the lock");
+        stop.abort();
+      } finally {
+        try { await blocker.query("ROLLBACK"); }
+        finally { blocker.release(); }
+      }
+    } finally { await session.close(); }
+    assert.equal(a.state.open, 0);
+    assert.equal(a.active.size, 0);
+
+    const fresh = connect();
+    try {
+      assert.equal((await fresh.query("SELECT run_id FROM iris_reviews")).rowCount, 0);
+      assert.equal((await fresh.query("SELECT run_id FROM iris_sandbox_runs")).rowCount, 0);
+      const b = simulatedFlowers();
+      const resumed = await liveSession(fresh, names, false, signal, b.deps, b.flowers, true);
+      try { assert.deepEqual(await resumed.list(signal), []); }
+      finally { await resumed.close(); }
+    } finally { await fresh.end(); }
+  });
+});

@@ -22,6 +22,40 @@ type Work = { ref: RunRef; stop: AbortController; done: Promise<void> };
 const localSha = createHash("sha1").update(readFileSync(new URL("../ci/isolated.ts", import.meta.url))).digest("hex");
 const target = (r: Repository) => ({ repoId: r.id, repo: r.name, branch: r.branch, baseSha: r.sha });
 
+type SandboxRecord = { inputSha: string; baselineUid: string; editorUid: string; passed: number };
+
+// A session that stops while either INSERT is blocked must not leave a review for the next session.
+async function saveReview(pool: Pool, review: Review, sandbox: SandboxRecord | undefined,
+  allowed: () => Promise<boolean>, signal: AbortSignal) {
+  const client = await pool.connect();
+  let discard = false;
+  try {
+    signal.throwIfAborted();
+    await client.query("BEGIN");
+    const rows = reviewStore(client);
+    if (!await rows.record(review)) throw Error("Review was not recorded");
+    const saved = await rows.read(review);
+    const { sha, patch, ci } = review;
+    if (saved?.sha !== sha || saved.patch !== patch || saved.ci.runId !== ci.runId
+        || saved.ci.jobId !== ci.jobId || saved.ci.workflowSha !== ci.workflowSha || saved.ci.tests !== ci.tests) throw Error();
+    if (sandbox) {
+      signal.throwIfAborted();
+      await client.query(
+        `INSERT INTO iris_sandbox_runs (run_id, input_sha, sha, baseline_uid, editor_uid,
+          ci_run_id, workflow_sha, tests, before_passed) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [review.runId, sandbox.inputSha, sha, sandbox.baselineUid, sandbox.editorUid,
+          ci.runId, ci.workflowSha, ci.tests, sandbox.passed]);
+    }
+    // Recheck after lock waits. This callback only queries the catalog, never the connection pool.
+    if (!await allowed()) throw Error("Review no longer authorized");
+    signal.throwIfAborted();
+    await client.query("COMMIT");
+  } catch (error) {
+    try { await client.query("ROLLBACK"); } catch { discard = true; }
+    throw error;
+  } finally { client.release(discard); }
+}
+
 export async function liveSession(pool: Pool, names: string[], kiro: boolean, signal: AbortSignal,
   deps = { catalog: githubCatalog(names), open: openRepository, check: checkSource, kiro: kiroEditor, ollama: ollamaEditor },
   flowers?: Flowers, persistent = false) {
@@ -99,7 +133,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       const { ci, repo } = review;
       if (!await approvals.register(id, { ...target(repo), ownerId, taskId: run.taskId, runId: id,
         attempt: 1, sha: headSha, ciRunId, ciJobId: ci.jobId, workflowSha, tests: ci.tests })) return false;
-      if (!await approvals.consume(id, ownerId) || !eligible(run.taskId, id)) return false;
+      if (!await approvals.consume(id, ownerId, () => eligible(run.taskId, id)) || !eligible(run.taskId, id)) return false;
       // Local acknowledgment only. No push, remote branch creation or PR.
       review.workspace.close();
       reviews.delete(id);
@@ -242,21 +276,16 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       const review = workspace.review(head);
       const ci: Review["ci"] = { sha: head, runId: last.runId, jobId: randomUUID(), workflowSha,
         tests: last.tests, passed: last.passed, conclusion: "success", exit: 0 };
-      if (review.headSha !== head || review.baseSha !== repo.sha || !await access(stop)
-          || !await evidence.record({ ...ref, attempt: 1, baseSha: repo.sha, sha: head, patch: review.patch, ci })) throw Error();
-      const saved = await evidence.read(ref);
-      if (stop.aborted || saved?.sha !== head || saved.patch !== review.patch || saved.ci.runId !== ci.runId
-          || saved.ci.jobId !== ci.jobId || saved.ci.workflowSha !== workflowSha) throw Error();
+      if (review.headSha !== head || review.baseSha !== repo.sha || !await access(stop)) throw Error();
+      let proof: SandboxRecord | undefined;
       if (flowers) {
         const before = run.checks[0];
         if (!editorUid || run.checks.length !== 2 || before.attempt !== 0
             || before.sha !== inputSha || before.tests !== last.tests || cleanupFailed) throw Error();
-        await pool.query(
-          `INSERT INTO iris_sandbox_runs (run_id, input_sha, sha, baseline_uid, editor_uid,
-            ci_run_id, workflow_sha, tests, before_passed) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-          [run.id, inputSha, head, before.runId, editorUid, ci.runId, workflowSha, ci.tests, before.passed]);
-        stop.throwIfAborted();
+        proof = { inputSha, baselineUid: before.runId, editorUid, passed: before.passed };
       }
+      await saveReview(pool, { ...ref, attempt: 1, baseSha: repo.sha, sha: head, patch: review.patch, ci },
+        proof, () => access(stop), stop);
       reviews.set(run.id, { workspace, repo, ci });
       Object.assign(run, review, { state: "succeeded" });
     } catch {

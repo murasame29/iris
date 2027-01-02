@@ -34,7 +34,7 @@ export function persistentApprovals(pool: Pool, checks: Checks) {
     }
   }
 
-  async function consume(id: string, actorId: string): Promise<Draft | undefined> {
+  async function consume(id: string, actorId: string, canCommit?: () => boolean): Promise<Draft | undefined> {
     if (!validId(id) || !validId(actorId)) return;
     try {
       // Commit the reservation before callbacks. A crash leaves checking permanently ineligible.
@@ -58,10 +58,31 @@ export function persistentApprovals(pool: Pool, checks: Checks) {
         canWrite: async d => await active() && await checks.canWrite(d),
       });
       const draft = gate.register(id, claim) ? await gate.consume(id, actorId) : undefined;
-      const result = await pool.query(
-        "UPDATE iris_draft_approvals SET state = $4, updated_at = clock_timestamp() " + held,
-        [...key, draft ? "consumed" : "denied"]);
-      if (result.rowCount === 1) return draft;
+      const update = "UPDATE iris_draft_approvals SET state = $4, updated_at = clock_timestamp() " + held;
+      if (canCommit === undefined) {
+        const result = await pool.query(update, [...key, draft ? "consumed" : "denied"]);
+        return result.rowCount === 1 ? draft : undefined;
+      }
+
+      // Only a synchronous local guard runs under the lock. Recheck it after any wait
+      // for the connection or the row, including a competing cancellation.
+      const client = await pool.connect();
+      let discard = false;
+      try {
+        await client.query("BEGIN");
+        const row = await client.query("SELECT 1 FROM iris_draft_approvals " + held + " FOR UPDATE", key);
+        if (row.rowCount !== 1) throw Error("Approval no longer held");
+        const accepted = draft && canCommit() === true ? draft : undefined;
+        const result = await client.query(update, [...key, accepted ? "consumed" : "denied"]);
+        if (result.rowCount !== 1) throw Error("Approval update failed");
+        await client.query("COMMIT");
+        return accepted;
+      } catch {
+        try { await client.query("ROLLBACK"); } catch { discard = true; }
+        return;
+      } finally {
+        client.release(discard);
+      }
     } catch {
       // In particular, an ambiguous COMMIT is never permission to submit.
       return;

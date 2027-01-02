@@ -125,16 +125,18 @@ export async function withFlowersDatabase<T>(context: string, signal: AbortSigna
   let stage = "identity";
   try {
     const pinned = await identity(lifetime);
+    let databaseSignal = lifetime;
     const verify = async () => {
       try {
-        requireValid(await identity(lifetime) === pinned);
-        lifetime.throwIfAborted();
+        requireValid(await identity(databaseSignal) === pinned);
+        databaseSignal.throwIfAborted();
       } catch { lost(); throw Error("Database Pod changed or unavailable"); }
     };
     stage = "port-forward";
     lifetime.throwIfAborted();
+    // Keep the tunnel out of the terminal's SIGINT group. We still own and reap it below.
     const child = childProcess.spawn("kubectl", [...args, "port-forward", "--address=127.0.0.1", "pod/" + pod, ":5432"],
-      { env: environment(), stdio: ["ignore", "pipe", "ignore"] });
+      { env: environment(), detached: true, stdio: ["ignore", "pipe", "ignore"] });
     const reap = () => {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     };
@@ -191,7 +193,10 @@ export async function withFlowersDatabase<T>(context: string, signal: AbortSigna
       await migrateDatabase(pool, "iris", lifetime);
       lifetime.throwIfAborted();
       stage = "session";
-      const result = await bounded(use(pool, lifetime), lifetime, 10_000);
+      // The consumer closes on SIGINT and may still need new connections during cleanup.
+      // Only a lost database imposes a deadline on that cleanup.
+      databaseSignal = failure.signal;
+      const result = await bounded(use(pool, lifetime), databaseSignal, 10_000);
       requireValid(!failure.signal.aborted);
       return result;
     } finally {

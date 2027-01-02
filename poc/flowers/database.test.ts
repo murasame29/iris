@@ -3,6 +3,7 @@ import childProcess, { type ExecFileOptions, type SpawnOptions } from "node:chil
 import { randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { setImmediate } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import { Client, Pool } from "pg";
 import { withTestDatabase } from "../../packages/tasks/test-database.ts";
@@ -55,6 +56,7 @@ function fake(t: TestContext, expected = password) {
   });
   t.mock.method(childProcess, "spawn", (file: string, args: string[], opts: SpawnOptions) => {
     command(file, args, opts);
+    assert.equal(opts.detached, true);
     assert.deepEqual(args.slice(2), ["port-forward", "--address=127.0.0.1", "pod/iris-postgresql-0", ":5432"]);
     state.starts++;
     queueMicrotask(() => {
@@ -163,6 +165,56 @@ test("database abort reaches the consumer, closes the pool and stops the port-fo
   });
   assert.equal(value, "stopped");
   assert.ok(used?.ended);
+  assert.equal(state.kills, 1);
+});
+
+test("operator shutdown keeps the tunnel and new database connections available until cleanup finishes", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { state } = fake(t);
+  const stop = new AbortController();
+  const started = Promise.withResolvers<Pool>();
+  const finish = Promise.withResolvers<void>();
+  const run = withFlowersDatabase(context, stop.signal, async (pool, lifetime) => {
+    started.resolve(pool);
+    await finish.promise;
+    assert.ok(lifetime.aborted);
+    (await pool.connect()).release();
+    return "clean";
+  });
+  void run.catch(() => {});
+  const pool = await started.promise;
+  stop.abort();
+  t.mock.timers.tick(60_000);
+  await setImmediate();
+  assert.equal(pool.ending, false);
+  assert.equal(state.kills, 0);
+  finish.resolve();
+  assert.equal(await run, "clean");
+  assert.ok(pool.ended);
+  assert.equal(state.kills, 1);
+});
+
+test("a database failure during operator shutdown still bounds a stalled consumer", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { state } = fake(t);
+  const stop = new AbortController();
+  const started = Promise.withResolvers<Pool>();
+  const run = withFlowersDatabase(context, stop.signal, async pool => {
+    started.resolve(pool);
+    await new Promise<void>(() => {});
+  });
+  const rejected = assert.rejects(run, /^Error: flowers PostgreSQL session failed$/);
+  const pool = await started.promise;
+  stop.abort();
+  t.mock.timers.tick(20_000);
+  pool.emit("error", Error("database lost"));
+  t.mock.timers.tick(9_999);
+  await setImmediate();
+  assert.equal(pool.ending, false);
+  assert.equal(state.kills, 0);
+  t.mock.timers.tick(1);
+  await rejected;
+  assert.ok(pool.ended);
   assert.equal(state.kills, 1);
 });
 
