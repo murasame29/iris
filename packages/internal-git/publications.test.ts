@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import type { Pool } from "pg";
 import { taskStore } from "../tasks/store.ts";
@@ -13,7 +14,7 @@ const integration = { skip: !process.env.IRIS_TEST_DATABASE_URL && "set IRIS_TES
 const ref = { ownerId: "42", taskId: "task-1", runId: "run-1" };
 const target = { repoId: 4_500_000_000, repo: "lab/example", branch: "main", baseSha: "a".repeat(40) };
 const final = { ...ref, attempt: 1, sha: "b".repeat(40) };
-const ci = { sha: final.sha, runId: "ci-1", jobId: "job-1", workflowSha: "c".repeat(40),
+const ci = { sha: final.sha, runId: randomUUID(), jobId: "job-1", workflowSha: "c".repeat(40),
   tests: 2, passed: 2, exit: 0, conclusion: "success" } as const;
 const draft: Draft = { ...final, ...target, ciRunId: ci.runId, ciJobId: ci.jobId, workflowSha: ci.workflowSha, tests: ci.tests };
 const id = "publish-" + draft.runId;
@@ -33,6 +34,10 @@ async function setup(pool: Pool) {
   await pool.query(`INSERT INTO iris_live_inputs (run_id,task_id,base_sha,repo_id,repo,branch,path)
                     VALUES ($1,$2,$3,$4,$5,$6,'a.js')`,
     [ref.runId, ref.taskId, base.sha, target.repoId, target.repo, target.branch]);
+  await pool.query(`INSERT INTO iris_sandbox_runs
+    (run_id,input_sha,sha,baseline_uid,editor_uid,ci_run_id,workflow_sha,tests,before_passed)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0)`,
+    [ref.runId, base.sha, final.sha, randomUUID(), randomUUID(), ci.runId, ci.workflowSha, ci.tests]);
   const gate = persistentApprovals(pool, {
     canWrite: async () => true,
     current: async () => ({ target, ci, headSha: final.sha, run: { ...final, baseSha: base.sha, state: "succeeded" } }),
@@ -71,6 +76,21 @@ test("only a consumed publication approval bound to the latest saved review and 
     assert.ok(await taskStore(pool).createRun({ ...ref, runId: "newer" }, target.baseSha));
     assert.equal(await journal.reserve(draft), false);
     assert.equal(await journal.read(draft), undefined);
+  });
+});
+
+test("a different file, stale Sandbox input or missing proof cannot authorize publication", integration, async () => {
+  await withTestDatabase(async pool => {
+    assert.ok(await (await setup(pool)).consume(id, ref.ownerId));
+    const journal = publicationStore(pool);
+    await pool.query("UPDATE iris_live_inputs SET path = 'other.js'");
+    assert.equal(await journal.reserve(draft), false);
+    await pool.query("UPDATE iris_live_inputs SET path = 'a.js'");
+    await pool.query("UPDATE iris_sandbox_runs SET input_sha = repeat('d',40)");
+    assert.equal(await journal.reserve(draft), false);
+    await pool.query("DELETE FROM iris_sandbox_runs");
+    assert.equal(await journal.reserve(draft), false);
+    assert.equal((await pool.query("SELECT FROM iris_publications")).rowCount, 0);
   });
 });
 

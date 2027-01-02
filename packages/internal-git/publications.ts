@@ -6,7 +6,7 @@ import { approvedRefs, type Submission } from "./submission.ts";
 export type Publication = Submission | { status: "pending"; head: string };
 export type PublicationRow = { status: string | null; head: string | null; pull_number: number | null };
 
-// Select the dedicated, consumed approval only when all three records still agree.
+// Select the dedicated, consumed approval only for the exact reviewed file and Sandbox evidence.
 const verified = `WITH verified AS (
   SELECT a.id, a.run_id FROM iris_draft_approvals a
   JOIN iris_reviews v ON (v.run_id, v.task_id, v.owner_id, v.attempt, v.base_sha, v.sha,
@@ -15,7 +15,10 @@ const verified = `WITH verified AS (
                           a.ci_run_id, a.ci_job_id, a.workflow_sha, a.tests)
   JOIN iris_live_inputs i ON (i.run_id, i.task_id, i.base_sha, i.repo_id, i.repo, i.branch)
                            = (a.run_id, a.task_id, a.base_sha, a.repo_id, a.repo, a.branch)
+  JOIN iris_sandbox_runs s ON (s.run_id, s.input_sha, s.sha, s.ci_run_id, s.workflow_sha, s.tests)
+                            = (v.run_id, coalesce(i.parent_sha, i.base_sha), v.sha, v.ci_run_id, v.workflow_sha, v.tests)
   WHERE a.id = 'publish-' || a.run_id AND a.state = 'consumed'
+    AND starts_with(v.patch, 'diff --git a/' || i.path || ' b/' || i.path || chr(10))
     AND (a.run_id, a.task_id, a.owner_id, a.attempt, a.base_sha, a.sha, a.repo_id, a.repo, a.branch,
          a.ci_run_id, a.ci_job_id, a.workflow_sha, a.tests) = ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 ) `;
