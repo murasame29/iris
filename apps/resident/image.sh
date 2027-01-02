@@ -50,6 +50,6 @@ function dependency(name) {
 for (const name of ["@hono/node-server", "hono", "pg"]) dependency(name);
 NODE
 printf '%s\n' "$revision" > "$stage/image/REVISION"
-docker --host unix:///var/run/docker.sock buildx build --load --network=none --provenance=false \
+docker --host unix:///var/run/docker.sock buildx build --builder default --load --network=none --provenance=false \
   --platform linux/amd64 --build-arg "REVISION=$revision" --build-arg SOURCE_DATE_EPOCH=0 \
   -f apps/resident/Dockerfile -t "ghcr.io/murasame29/iris:sha-$revision" "$stage/image"

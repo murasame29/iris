@@ -46,15 +46,20 @@ export function control(pool: Pool, revision: string, index: string, start = liv
         return true;
       }
       if (method === "session.open" && !created) {
-        const { names, kiro } = request(body, revision);
-        reset(45_000);
-        const lifetime = AbortSignal.any([s, signal]);
-        created = start(pool, names, kiro, lifetime, tools.deps, remoteFlowers(channel.call), true);
-        const session = await created;
-        lifetime.throwIfAborted();
-        const launch = randomBytes(32).toString("hex");
-        current = localApp(session, index, launch);
-        return { launch, revision };
+        try {
+          const { names, kiro } = request(body, revision);
+          reset(45_000);
+          const lifetime = AbortSignal.any([s, signal]);
+          created = start(pool, names, kiro, lifetime, tools.deps, remoteFlowers(channel.call), true);
+          const session = await created;
+          lifetime.throwIfAborted();
+          const launch = randomBytes(32).toString("hex");
+          current = localApp(session, index, launch);
+          return { launch, revision };
+        } catch {
+          stop.abort();
+          throw Error("Session startup failed");
+        }
       }
       if (created && method === "tools.authorize") return tools.handle(method, body, s);
       throw Error();
