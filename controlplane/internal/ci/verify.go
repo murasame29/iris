@@ -31,9 +31,11 @@ type Report struct {
 }
 
 var (
-	tapTests = regexp.MustCompile(`(?m)^# tests (\d+)\s*$`)
-	tapPass  = regexp.MustCompile(`(?m)^# pass (\d+)\s*$`)
-	tapFail  = regexp.MustCompile(`(?m)^# fail (\d+)\s*$`)
+	// Gitea のジョブログは各行の先頭に RFC 3339 の時刻が付く。
+	stamp    = `(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z )?`
+	tapTests = regexp.MustCompile(`(?m)^` + stamp + `# tests (\d+)\s*$`)
+	tapPass  = regexp.MustCompile(`(?m)^` + stamp + `# pass (\d+)\s*$`)
+	tapFail  = regexp.MustCompile(`(?m)^` + stamp + `# fail (\d+)\s*$`)
 )
 
 // Counts は TAP の集計行から件数を取り出す。集計行が揃わないときは ok=false。

@@ -45,3 +45,15 @@ func TestJudgeRequiresExpectation(t *testing.T) {
 		t.Fatalf("期待値がなければ Invalid: %s", v)
 	}
 }
+
+func TestJudgeAcceptsTimestampedGiteaLog(t *testing.T) {
+	log := "2027-01-02T05:23:12.8362418Z 1..2\n" +
+		"2027-01-02T05:23:12.8362590Z # tests 2\n" +
+		"2027-01-02T05:23:12.8362688Z # suites 0\n" +
+		"2027-01-02T05:23:12.8363072Z # pass 0\n" +
+		"2027-01-02T05:23:12.8363610Z # fail 2\n"
+	v, reason := Judge(Expect{SHA: sha, Tests: 2}, Report{SHA: sha, Conclusion: "failure", Log: log})
+	if v != Failed {
+		t.Fatalf("got %s (%s)", v, reason)
+	}
+}
