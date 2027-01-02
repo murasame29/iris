@@ -7,7 +7,7 @@ import { restrictedSpec, selectHosts, verifyPod } from "../network/candidate.ts"
 import { kubectl, until, type Kubectl } from "../network/cluster.ts";
 import { namespace, resource, verifyDeny, type Child } from "../network/sandbox.ts";
 import { verifyInstallation } from "../network/sandboxes.ts";
-import { singleEdit } from "./proposal.ts";
+import { sandboxEdit } from "./proposal.ts";
 import { checkWorker, editWorker } from "./worker.ts";
 
 export type Stage = "baseline" | "edit" | "check";
@@ -160,7 +160,7 @@ export function flowersRuntime(selected: string, k: Kubectl = kubectl(selected))
 
   async function edit(uid: string, path: string, source: string, candidate: string, signal: AbortSignal) {
     const nonce = randomUUID();
-    const edit = singleEdit(source, candidate);
+    const edit = sandboxEdit(source, candidate);
     const result = await invoke(uid, "edit", { nonce, path, source, ...edit }, signal);
     if (result !== JSON.stringify({ nonce, text: candidate }) + "\n") throw Error("Invalid Sandbox edit");
     return (JSON.parse(result) as { text: string }).text;

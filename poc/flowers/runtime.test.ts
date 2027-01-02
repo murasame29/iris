@@ -9,7 +9,7 @@ import { checkWorker, editWorker } from "./worker.ts";
 
 type Manifest = ReturnType<typeof template>;
 type Lease = { manifest: Manifest; uid: string; podUid: string };
-type Request = { nonce: string; path: string; source: string; before?: string; after?: string };
+type Request = { nonce: string; path: string; source: string; before?: string; after?: string; candidate?: string };
 const signal = new AbortController().signal;
 const sha = "b".repeat(40);
 const repo = "murasame29/iris";
@@ -197,6 +197,27 @@ test("each stage uses a fresh bounded Sandbox, one fixed stdin-only command and 
     assert.equal(requests["ephemeral-storage"], limits["ephemeral-storage"]);
     assert.ok(commands.some(args => args.includes("pod") && args.includes(manifest.metadata.name) && args.includes("--ignore-not-found")));
   }
+});
+
+test("large changes send just the original and candidate on stdin, then verify the exact result", async () => {
+  const { runtime, create, state, requests, commands } = cluster();
+  await runtime.prepare(signal);
+  const source = "### Before: private-marker\n".repeat(600);
+  const candidate = source.replaceAll("Before", "After");
+  const uid = await create("edit");
+  for (const bad of [source, "", "x\0", "a".repeat(32769), "ghp_" + "x".repeat(36)]) {
+    await assert.rejects(runtime.edit(uid, "README.md", source, bad, signal));
+  }
+  assert.equal(requests.length, 0);
+  state.reply = r => JSON.stringify({ nonce: r.nonce, text: r.candidate }) + "\n";
+  assert.equal(await runtime.edit(uid, "README.md", source, candidate, signal), candidate);
+  assert.deepEqual(requests, [{ nonce: requests[0].nonce, path: "README.md", source, candidate }]);
+  assert.doesNotMatch(JSON.stringify(commands), /private-marker/);
+  await runtime.remove(uid);
+  const altered = await create("edit");
+  state.reply = r => JSON.stringify({ nonce: r.nonce, text: source }) + "\n";
+  await assert.rejects(runtime.edit(altered, "README.md", source, candidate, signal), /Invalid Sandbox edit/);
+  await runtime.remove(altered);
 });
 
 test("another repository with the same path receives only the two static checks", async () => {

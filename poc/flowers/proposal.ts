@@ -23,17 +23,18 @@ function uniqueWindow(bytes: Buffer) {
 }
 
 // Both ends of the single replacement must be UTF-8 code point boundaries.
-export function singleEdit(source: string, candidate: string): { before: string; after: string } {
+function compactEdit(source: string, candidate: string) {
   const old = checked(source), next = checked(candidate);
   const delta = next.length - old.length;
   let limit = Math.min(maxEdit, maxEdit - delta);
-  if (source === candidate || limit < Math.max(1, -delta)) throw Error(invalid);
+  if (source === candidate) throw Error(invalid);
+  if (limit < Math.max(1, -delta)) return;
 
   // Prefix and suffix may overlap. A repeated insertion can have several valid positions.
   let prefix = 0, suffix = old.length;
   while (prefix < Math.min(old.length, next.length) && old[prefix] === next[prefix]) prefix++;
   while (suffix > Math.max(0, -delta) && old[suffix - 1] === next[suffix + delta - 1]) suffix--;
-  if (suffix - prefix > limit) throw Error(invalid);
+  if (suffix - prefix > limit) return;
 
   const unique = uniqueWindow(old);
   const boundary = (i: number) => i === old.length || (old[i] & 0xc0) !== 0x80;
@@ -54,12 +55,26 @@ export function singleEdit(source: string, candidate: string): { before: string;
     }
     if (limit < Math.max(1, -delta)) break;
   }
-  if (!best) throw Error(invalid);
+  if (!best) return;
   const edit = {
     before: old.toString("utf8", best.start, best.end),
     after: next.toString("utf8", best.start, best.end + delta),
   };
+  const encoded = JSON.stringify(edit);
+  if (Buffer.byteLength(encoded) > 64 * 1024) return;
   if (containsCredential(edit.before) || containsCredential(edit.after)
-      || applyEdit(source, JSON.stringify(edit)) !== candidate) throw Error(invalid);
+      || applyEdit(source, encoded) !== candidate) throw Error(invalid);
   return edit;
+}
+
+// The single-replacement model protocol never accepts a whole-file response.
+export function singleEdit(source: string, candidate: string): { before: string; after: string } {
+  const edit = compactEdit(source, candidate);
+  if (!edit) throw Error(invalid);
+  return edit;
+}
+
+// A validated large change may have no unique 8 KiB replacement window.
+export function sandboxEdit(source: string, candidate: string): ReturnType<typeof singleEdit> | { candidate: string } {
+  return compactEdit(source, candidate) ?? { candidate };
 }

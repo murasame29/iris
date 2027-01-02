@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { applyEdit } from "../harness/kiro-edit.ts";
-import { singleEdit } from "./proposal.ts";
+import { sandboxEdit, singleEdit } from "./proposal.ts";
 
 function roundTrip(source: string, candidate: string) {
   const edit = singleEdit(source, candidate);
+  assert.deepEqual(sandboxEdit(source, candidate), edit);
   assert.deepEqual(Object.keys(edit).sort(), ["after", "before"]);
   assert.ok(edit.before && edit.before.isWellFormed() && edit.after.isWellFormed());
   assert.ok(Buffer.byteLength(edit.before) <= 8192 && Buffer.byteLength(edit.after) <= 8192);
@@ -55,6 +56,25 @@ test("empty, malformed, unchanged and credential-bearing texts are rejected with
   for (const text of ["", "x\0", "\ud800", "x\udfff", "ghp_" + "Z".repeat(36), "Bearer " + "W".repeat(32)]) {
     for (const [a, b] of [[text, "ok"], ["ok", text]]) {
       assert.throws(() => singleEdit(a, b), { message: "Invalid sandbox edit" });
+    }
+  }
+});
+
+test("large changes use a bounded whole candidate without relaxing the single-edit protocol", () => {
+  const readme = Array.from({ length: 350 }, (_, i) => `- Task ${i}: review the old implementation.\n`).join("");
+  const updated = readme.replaceAll("old", "new");
+  for (const [source, candidate] of [
+    [readme, updated], ["あ", "😀".repeat(8192)], ["a".repeat(32768), "a".repeat(32767)],
+    ["\x01".repeat(8192), "\x02".repeat(8192)],
+  ]) {
+    assert.throws(() => singleEdit(source, candidate));
+    assert.deepEqual(sandboxEdit(source, candidate), { candidate });
+  }
+  assert.throws(() => sandboxEdit(readme, readme));
+  for (const invalid of ["", "x\0", "\ud800", "x\udfff", "あ".repeat(10923),
+    "ghp_" + "W".repeat(36), "Bearer " + "A".repeat(32)]) {
+    for (const [a, b] of [[invalid, readme], [readme, invalid]]) {
+      assert.throws(() => sandboxEdit(a, b), { message: "Invalid sandbox edit" });
     }
   }
 });

@@ -18,7 +18,7 @@ function text(value: string, limit: number) {
 }
 
 // Shared by both editors. Never include a match or its location in an error.
-const credentials = [
+export const credentials = Object.freeze([
   /-----BEGIN (?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)?-----/,
   /(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{30,}/,
   /(?:AKIA|ASIA)[A-Z0-9]{16}/,
@@ -27,7 +27,7 @@ const credentials = [
   /eyJ[A-Za-z0-9_-]{5,}\.eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{16,}/,
   /\bBearer\s+[A-Za-z0-9._~+\/-]{12,}/i,
   /(?:^|[^a-z0-9])(?:aws_secret_access_key|api[_-]?key|client[_-]?secret|access[_-]?token|password|passwd)["']?\s*[:=]\s*["']?[a-z0-9_~+\/-]{16,}/i,
-];
+]);
 
 export function containsCredential(value: string) {
   return credentials.some(pattern => pattern.test(value));
@@ -173,6 +173,21 @@ async function ask(root: string, input: Input, prompt: string, authorize: Author
   return turn.candidate;
 }
 
+// Each turn gets a fresh, tool-free ACP process and its own usage and authorization checks.
+export async function kiroCompletion(input: Input, prompt: string, authorize: Authorize) {
+  if (input.harness !== "kiro-cli" || input.signal.aborted || !Number.isSafeInteger(input.deadline)
+      || input.deadline <= Date.now() || typeof authorize !== "function"
+      || !text(prompt, 512 * 1024) || containsCredential(prompt)) throw Error(failed);
+  const root = await mkdtemp("/tmp/iris-kiro-edit-");
+  try {
+    return await ask(root, input, prompt, authorize);
+  } catch {
+    throw Error(failed);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 export function kiroEditor({ path, source }: File, authorize: Authorize): Driver {
   return {
     billing: "included",
@@ -180,14 +195,9 @@ export function kiroEditor({ path, source }: File, authorize: Authorize): Driver
       if (input.harness !== "kiro-cli" || input.signal.aborted || !Number.isSafeInteger(input.deadline)
           || input.deadline <= Date.now() || typeof authorize !== "function") throw Error(failed);
       const prompt = editPrompt({ path, source }, input.instruction);
-      const root = await mkdtemp("/tmp/iris-kiro-edit-");
       try {
-        return { kind: "replacement", text: applyEdit(source, await ask(root, input, prompt, authorize)) };
-      } catch {
-        throw Error(failed);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+        return { kind: "replacement", text: applyEdit(source, await kiroCompletion(input, prompt, authorize)) };
+      } catch { throw Error(failed); }
     },
   };
 }

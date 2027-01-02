@@ -53,6 +53,25 @@ test("one exact literal replacement preserves UTF-8, line endings and replacemen
   run({ ...edit, source: "abcdef", before: "bcd", after: "" }, { nonce, text: "aef" });
 });
 
+test("whole-file candidates preserve exact bytes and require a separate, bounded edit record", t => {
+  const run = runner(t, editWorker);
+  const source = "## Notes\r\n\r\n".repeat(1300);
+  const candidate = source.replaceAll("Notes", "修正 $&");
+  const record = { nonce, path: "README.md", source, candidate };
+  run(record, { nonce, text: candidate });
+  const escaped = "\x02".repeat(32768);
+  run({ ...record, source: "\x01".repeat(32768), candidate: escaped }, { nonce, text: escaped });
+  for (const change of [
+    { candidate: source }, { candidate: null }, { candidate: 1 }, { before: "Notes" }, { after: "new" },
+    { before: "Notes", after: "new" }, { extra: true }, { path: "../README.md" },
+  ]) run({ ...record, ...change });
+  for (const bad of ["", "x\0", "\udfff", "あ".repeat(10923), "Bearer " + "B".repeat(36), "ghp_" + "C".repeat(36)]) {
+    run({ ...record, source: bad });
+    run({ ...record, candidate: bad });
+  }
+  runner(t, checkWorker)(record);
+});
+
 test("ambiguous, missing, unchanged, malformed or oversized edits exit silently", t => {
   const run = runner(t, editWorker);
   for (const change of [
