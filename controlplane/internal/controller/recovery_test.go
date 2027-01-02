@@ -7,6 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -37,6 +38,12 @@ func storedRun(name string, uid types.UID) *irisv1.Run {
 }
 
 func ownedSandbox(run *irisv1.Run, uid types.UID) client.Object {
+	sb := readySandbox(run, uid)
+	sb.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}
+	return sb
+}
+
+func readySandbox(run *irisv1.Run, uid types.UID) *unstructured.Unstructured {
 	sb := sandbox.Object()
 	sb.SetNamespace(run.Namespace)
 	sb.SetName(sandbox.Name(run.Name, 0))
@@ -111,5 +118,39 @@ func TestRequeueAtDeadlineWhileRunning(t *testing.T) {
 	}
 	if res.RequeueAfter < 59*time.Minute {
 		t.Fatalf("期限に合わせて再実行する: %v", res.RequeueAfter)
+	}
+}
+
+func TestSandboxThatIsNotReadyKeepsTheRunQueued(t *testing.T) {
+	run := storedRun("notready-1", "run-uid")
+	r, c := fakeReconciler(t, run, readySandbox(run, "sb-uid"))
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key("notready-1")}); err != nil {
+		t.Fatal(err)
+	}
+	got := getRun(t, c, "notready-1")
+	if got.Status.Phase != irisv1.RunQueued || got.Status.SandboxUID != "sb-uid" {
+		t.Fatalf("Ready 前に Running になった、または UID を記録していない: %+v", got.Status)
+	}
+	if cond := meta.FindStatusCondition(got.Status.Conditions, conditionSandboxReady); cond == nil || cond.Status != metav1.ConditionFalse {
+		t.Fatalf("SandboxReady は False: %+v", cond)
+	}
+}
+
+func TestReplacedSandboxSurvivesFurtherReconciles(t *testing.T) {
+	run := storedRun("replaced-1", "run-uid")
+	run.Status.Phase = irisv1.RunRunning
+	run.Status.Attempt = ptr.To(int32(0))
+	run.Status.SandboxUID = "old-uid"
+	r, c := fakeReconciler(t, run, ownedSandbox(run, "new-uid"))
+	for i := 0; i < 3; i++ {
+		if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key("replaced-1")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := getRun(t, c, "replaced-1"); got.Status.Phase != irisv1.RunFailed || reason(got) != ReasonSandboxUIDMismatch {
+		t.Fatalf("UID 不一致の失敗: %+v", got.Status)
+	}
+	if !sandboxExists(c, sandbox.Name("replaced-1", 0)) {
+		t.Fatal("UID が異なる Sandbox を、終了後の回収で削除した")
 	}
 }

@@ -45,32 +45,54 @@ func seed(t *testing.T, content string) (root, base string) {
 	return root, run(t, work, "rev-parse", "HEAD")
 }
 
-func TestControlledFixChangesOnlyTheOperator(t *testing.T) {
+func TestControlledPrepareDoesNotTouchTheRemoteUntilPush(t *testing.T) {
 	root, base := seed(t, "export function add(a, b) {\n  return a - b;\n}\n")
 	git := &gitea.Client{BaseURL: "file://" + root, Token: "t", Org: "iris"}
-	sha, err := (&Controlled{Git: git}).Fix(context.Background(), "task-1", base)
+	cand, err := (&Controlled{Git: git}).Prepare(context.Background(), Request{Repo: "task-1", BaseSHA: base, Ref: "iris/r1/repair-1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sha == base || len(sha) != 40 {
-		t.Fatalf("修正 SHA が不正: %s", sha)
+	defer cand.Close()
+	if cand.SHA() == base || len(cand.SHA()) != 40 {
+		t.Fatalf("修正 SHA が不正: %s", cand.SHA())
 	}
 	bare := filepath.Join(root, "iris", "task-1.git")
-	if got := run(t, bare, "rev-parse", "refs/heads/fix-"+base[:7]); got != sha {
-		t.Fatalf("push 先の SHA = %s, want %s", got, sha)
+	if refs := run(t, bare, "for-each-ref", "--format=%(refname)"); strings.Contains(refs, "iris/r1") {
+		t.Fatalf("Push 前に ref が作られた: %s", refs)
 	}
-	if got := run(t, bare, "show", sha+":add.js"); !strings.Contains(got, "return a + b;") {
+	if err := cand.Push(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, bare, "rev-parse", "refs/heads/iris/r1/repair-1"); got != cand.SHA() {
+		t.Fatalf("push 先の SHA = %s, want %s", got, cand.SHA())
+	}
+	if got := run(t, bare, "show", cand.SHA()+":add.js"); !strings.Contains(got, "return a + b;") {
 		t.Fatalf("演算子が直っていない: %s", got)
 	}
-	if files := run(t, bare, "diff", "--name-only", base, sha); files != "add.js" {
+	if files := run(t, bare, "diff", "--name-only", base, cand.SHA()); files != "add.js" {
 		t.Fatalf("変更したファイル: %q", files)
 	}
 }
 
-func TestControlledFixRefusesUnexpectedContent(t *testing.T) {
+func TestControlledRefusesUnexpectedContent(t *testing.T) {
 	root, base := seed(t, "export const add = (a, b) => a * b;\n")
 	git := &gitea.Client{BaseURL: "file://" + root, Token: "t", Org: "iris"}
-	if _, err := (&Controlled{Git: git}).Fix(context.Background(), "task-1", base); err == nil {
+	if _, err := (&Controlled{Git: git}).Prepare(context.Background(), Request{Repo: "task-1", BaseSHA: base, Ref: "iris/r1/repair-1"}); err == nil {
 		t.Fatal("想定外の内容を修正した")
+	}
+}
+
+func TestDifferentRunsUseDifferentRefsForTheSameBase(t *testing.T) {
+	root, base := seed(t, "export function add(a, b) {\n  return a - b;\n}\n")
+	git := &gitea.Client{BaseURL: "file://" + root, Token: "t", Org: "iris"}
+	for _, ref := range []string{"iris/r1/repair-1", "iris/r2/repair-1"} {
+		cand, err := (&Controlled{Git: git}).Prepare(context.Background(), Request{Repo: "task-1", BaseSHA: base, Ref: ref})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cand.Push(context.Background()); err != nil {
+			t.Fatalf("%s: %v", ref, err)
+		}
+		cand.Close()
 	}
 }

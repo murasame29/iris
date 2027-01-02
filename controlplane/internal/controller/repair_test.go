@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	irisv1 "github.com/murasame29/iris/controlplane/api/v1alpha1"
 	"github.com/murasame29/iris/controlplane/internal/ci"
+	"github.com/murasame29/iris/controlplane/internal/fixer"
 	"github.com/murasame29/iris/controlplane/internal/gitea"
 )
 
@@ -32,14 +36,35 @@ func (s *scriptedCI) Check(_ context.Context, _ string, e ci.Expect) (gitea.Outc
 }
 
 type scriptedFixer struct {
-	sha   string
-	err   error
-	calls int
+	sha        string
+	err        error
+	pushErr    error
+	calls      int
+	pushes     int
+	lastReq    fixer.Request
+	beforePush func()
 }
 
-func (f *scriptedFixer) Fix(context.Context, string, string) (string, error) {
+type fakeCandidate struct{ f *scriptedFixer }
+
+func (c fakeCandidate) SHA() string  { return c.f.sha }
+func (c fakeCandidate) Dir() string  { return "" }
+func (c fakeCandidate) Close() error { return nil }
+func (c fakeCandidate) Push(context.Context) error {
+	if c.f.beforePush != nil {
+		c.f.beforePush()
+	}
+	c.f.pushes++
+	return c.f.pushErr
+}
+
+func (f *scriptedFixer) Prepare(_ context.Context, req fixer.Request) (fixer.Candidate, error) {
 	f.calls++
-	return f.sha, f.err
+	f.lastReq = req
+	if f.err != nil {
+		return nil, f.err
+	}
+	return fakeCandidate{f}, nil
 }
 
 func outcome(sha string, runID int64, v ci.Verdict) gitea.Outcome {
@@ -103,14 +128,17 @@ func TestRepairSucceedsAfterOneFix(t *testing.T) {
 	if run.Status.Repair.FixSHA != fixSHA || run.Status.Repair.BaseCI.RunID != 1 || run.Status.Repair.FixCI.RunID != 2 {
 		t.Fatalf("記録が違う: %+v", run.Status.Repair)
 	}
-	if fixer.calls != 1 {
-		t.Fatalf("修正は 1 回: %d", fixer.calls)
+	if fixer.calls != 1 || fixer.pushes != 1 {
+		t.Fatalf("修正と push は 1 回: calls=%d pushes=%d", fixer.calls, fixer.pushes)
+	}
+	if fixer.lastReq.Ref != "iris/rep-ok/repair-1" || fixer.lastReq.BaseSHA != sha || fixer.lastReq.Repo != "task-1" {
+		t.Fatalf("依頼の内容: %+v", fixer.lastReq)
 	}
 	// 終了後は何もしない。
 	if _, res := step(t, r, c, "rep-ok"); res.RequeueAfter != 0 {
 		t.Fatal("終了後に再実行を要求した")
 	}
-	if fixer.calls != 1 {
+	if fixer.calls != 1 || fixer.pushes != 1 {
 		t.Fatal("終了後に修正を再実行した")
 	}
 }
@@ -187,6 +215,9 @@ func TestRepairFixerProblems(t *testing.T) {
 		if got.Status.Phase != irisv1.RunFailed || resultReason(got) != ReasonFixerFailed {
 			t.Errorf("%s: %s %s", name, got.Status.Phase, resultReason(got))
 		}
+		if fixer.pushes != 0 {
+			t.Errorf("%s: 不正な修正を push した", name)
+		}
 	}
 }
 
@@ -220,4 +251,64 @@ func TestRepairIgnoresRunsThatAreNotEligible(t *testing.T) {
 			t.Errorf("%s: 対象外の Run を処理した", run.Name)
 		}
 	}
+}
+
+func TestRepairHonorsAZeroRepairLimit(t *testing.T) {
+	run := repairRun("rep-zero")
+	run.Spec.MaxRepairs = ptr.To(int32(0))
+	run.Status.Repair = &irisv1.RepairStatus{Step: irisv1.StepFix}
+	fixer := &scriptedFixer{sha: fixSHA}
+	r, c := newRepair(t, run, &scriptedCI{}, fixer)
+	got, _ := step(t, r, c, "rep-zero")
+	if got.Status.Phase != irisv1.RunFailed || resultReason(got) != ReasonRepairDisabled || fixer.calls != 0 || got.Status.Repair.FixClaimed {
+		t.Fatalf("上限 0 で修正を始めた: %s %s calls=%d", got.Status.Phase, resultReason(got), fixer.calls)
+	}
+}
+
+func TestRepairDoesNothingAfterTheDeadline(t *testing.T) {
+	run := repairRun("rep-late")
+	run.Spec.Deadline = metav1.NewTime(time.Now().Add(-time.Minute))
+	run.Status.Repair = &irisv1.RepairStatus{Step: irisv1.StepFix}
+	fixer := &scriptedFixer{sha: fixSHA}
+	checker := &scriptedCI{}
+	r, c := newRepair(t, run, checker, fixer)
+	got, _ := step(t, r, c, "rep-late")
+	if fixer.calls != 0 || len(checker.calls) != 0 || got.Status.Phase != irisv1.RunRunning {
+		t.Fatalf("期限切れの Run を処理した: calls=%d ci=%v phase=%s", fixer.calls, checker.calls, got.Status.Phase)
+	}
+}
+
+func TestRepairDoesNotPushWhenTheRunWasCancelledDuringTheFix(t *testing.T) {
+	run := repairRun("rep-race")
+	run.Status.Repair = &irisv1.RepairStatus{Step: irisv1.StepFix}
+	fixer := &scriptedFixer{sha: fixSHA}
+	r, c := newRepair(t, run, &scriptedCI{}, fixer)
+	// Prepare と push の間に停止が要求された状況を、push の直前の読み直しで検知する。
+	fixerWithCancel := &cancelBeforePush{scriptedFixer: fixer, c: c, name: "rep-race"}
+	r.Fixer = fixerWithCancel
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key("rep-race")}); err != nil {
+		t.Fatal(err)
+	}
+	if fixer.pushes != 0 {
+		t.Fatal("停止要求の後に push した")
+	}
+	if got := getRun(t, c, "rep-race"); got.Status.Repair.FixSHA != "" {
+		t.Fatalf("push していない修正 SHA を記録した: %+v", got.Status.Repair)
+	}
+}
+
+type cancelBeforePush struct {
+	*scriptedFixer
+	c    client.Client
+	name string
+}
+
+func (f *cancelBeforePush) Prepare(ctx context.Context, req fixer.Request) (fixer.Candidate, error) {
+	cand, err := f.scriptedFixer.Prepare(ctx, req)
+	var run irisv1.Run
+	if getErr := f.c.Get(ctx, key(f.name), &run); getErr == nil {
+		run.Spec.Cancel = true
+		_ = f.c.Update(ctx, &run)
+	}
+	return cand, err
 }

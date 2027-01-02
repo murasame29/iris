@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -33,9 +35,13 @@ var (
 // 全テストで 1 つの envtest と Manager を共有する (controller 名は一意にする必要がある)。
 func startEnv(t *testing.T) client.Client {
 	t.Helper()
+	// バイナリの場所が未指定のときだけ省略する。指定があるのに起動できない場合は失敗にする。
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS が未設定のため envtest を省略する (make test で設定される)")
+	}
 	envOnce.Do(func() { envClient, envErr = bootEnv() })
 	if envErr != nil {
-		t.Skipf("envtest を起動できない (KUBEBUILDER_ASSETS を設定する): %v", envErr)
+		t.Fatalf("envtest を起動できない: %v", envErr)
 	}
 	return envClient
 }
@@ -111,8 +117,8 @@ func TestRunCRDAcceptsValidRunAndAppliesDefaults(t *testing.T) {
 	if err := c.Get(ctx, types.NamespacedName{Namespace: "default", Name: "run-ok"}, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Spec.MaxRepairs != 1 {
-		t.Fatalf("MaxRepairs の既定値は 1: got %d", got.Spec.MaxRepairs)
+	if got.Spec.MaxRepairs == nil || *got.Spec.MaxRepairs != 1 {
+		t.Fatalf("MaxRepairs の既定値は 1: got %v", got.Spec.MaxRepairs)
 	}
 }
 
@@ -126,8 +132,25 @@ func TestRunCRDRejectsInvalidBaseSHA(t *testing.T) {
 func TestRunCRDRejectsMoreThanOneRepair(t *testing.T) {
 	c := startEnv(t)
 	run := newRun("run-many", "0123456789abcdef0123456789abcdef01234567")
-	run.Spec.MaxRepairs = 2
+	run.Spec.MaxRepairs = ptr.To(int32(2))
 	if err := c.Create(context.Background(), run); err == nil {
 		t.Fatal("再修正 2 回を拒否していない")
+	}
+}
+
+func TestRunCRDKeepsAnExplicitZeroMaxRepairs(t *testing.T) {
+	c := startEnv(t)
+	ctx := context.Background()
+	run := newRun("run-zero", "0123456789abcdef0123456789abcdef01234567")
+	run.Spec.MaxRepairs = ptr.To(int32(0))
+	if err := c.Create(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	var got irisv1.Run
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "default", Name: "run-zero"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Spec.MaxRepairs == nil || *got.Spec.MaxRepairs != 0 {
+		t.Fatalf("明示した 0 が既定値に置き換わった: %v", got.Spec.MaxRepairs)
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	irisv1 "github.com/murasame29/iris/controlplane/api/v1alpha1"
 	"github.com/murasame29/iris/controlplane/internal/ci"
+	"github.com/murasame29/iris/controlplane/internal/fixer"
 	"github.com/murasame29/iris/controlplane/internal/gitea"
 )
 
@@ -24,6 +25,7 @@ const (
 	ReasonFixerFailed     = "FixerFailed"
 	ReasonFixInterrupted  = "FixInterrupted"
 	ReasonRepairExhausted = "RepairExhausted"
+	ReasonRepairDisabled  = "RepairDisabled"
 	ReasonRepaired        = "Repaired"
 
 	ciPollInterval = 2 * time.Second
@@ -36,10 +38,9 @@ type CIChecker interface {
 	Check(ctx context.Context, repo string, expect ci.Expect) (gitea.Outcome, error)
 }
 
-// Fixer は内部 Git の baseSHA から修正を作り、内部 Git に保存した修正 SHA を返す。
-type Fixer interface {
-	Fix(ctx context.Context, repo, baseSHA string) (string, error)
-}
+// Fixer は内部 Git のベース SHA から、手元に修正コミットを作る。
+// push は検査の後に、この Reconciler が行う。
+type Fixer = fixer.Fixer
 
 // RepairReconciler は Run の内部 CI を使う修正ループを進める。
 // ベース SHA の CI が実際に失敗したときだけ修正を依頼し、修正は 1 回までにする。
@@ -61,6 +62,13 @@ func (r *RepairReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if spec == nil || !run.DeletionTimestamp.IsZero() || run.Spec.Cancel || run.Status.Phase != irisv1.RunRunning {
 		return ctrl.Result{}, nil
 	}
+	// 期限を過ぎた Run は、修正も CI の確認も行わない（Sandbox の回収は Run の Controller が行う）。
+	if !time.Now().Before(run.Spec.Deadline.Time) {
+		return ctrl.Result{}, nil
+	}
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithDeadline(ctx, run.Spec.Deadline.Time)
+	defer cancel()
 	if run.Status.Repair == nil {
 		run.Status.Repair = &irisv1.RepairStatus{Step: irisv1.StepBaseCI}
 		return ctrl.Result{}, r.Status().Update(ctx, &run)
@@ -107,22 +115,46 @@ func (r *RepairReconciler) fix(ctx context.Context, run *irisv1.Run, spec *irisv
 		// 呼び出し後の状態が不明な修正は、自動で再実行しない。
 		return r.finish(ctx, run, irisv1.RunFailed, ReasonFixInterrupted, "the fixer was started earlier and its result was not recorded")
 	}
+	if max := run.Spec.MaxRepairs; max != nil && *max <= 0 {
+		return r.finish(ctx, run, irisv1.RunFailed, ReasonRepairDisabled, "repairs are disabled for this run")
+	}
 	repair.FixClaimed = true
 	if err := r.Status().Update(ctx, run); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	sha, err := r.Fixer.Fix(ctx, spec.Repository, run.Spec.BaseSHA)
+	req := fixer.Request{Repo: spec.Repository, BaseSHA: run.Spec.BaseSHA, Ref: fmt.Sprintf("iris/%s/repair-1", run.Name)}
+	cand, err := r.Fixer.Prepare(ctx, req)
 	if err != nil {
 		return r.finish(ctx, run, irisv1.RunFailed, ReasonFixerFailed, err.Error())
 	}
+	defer cand.Close()
+	sha := cand.SHA()
 	if !shaRe.MatchString(sha) || sha == run.Spec.BaseSHA {
 		return r.finish(ctx, run, irisv1.RunFailed, ReasonFixerFailed, "the fixer returned an invalid revision")
+	}
+	// push の直前に、停止・期限・Sandbox の置き換えがないかを読み直す。
+	if !r.active(ctx, run) {
+		return ctrl.Result{}, nil
+	}
+	if err := cand.Push(ctx); err != nil {
+		return r.finish(ctx, run, irisv1.RunFailed, ReasonFixerFailed, err.Error())
 	}
 	// claim の更新でオブジェクトが置き換わるため、最新の status に書く。
 	run.Status.Repair.FixSHA = sha
 	run.Status.Repair.Step = irisv1.StepFixCI
 	return ctrl.Result{}, r.Status().Update(ctx, run)
+}
+
+// active は Run が今も実行中で、期限内かつ停止要求がなく、同じ Sandbox を使っていることを確認する。
+func (r *RepairReconciler) active(ctx context.Context, run *irisv1.Run) bool {
+	var cur irisv1.Run
+	if err := r.Get(ctx, client.ObjectKeyFromObject(run), &cur); err != nil {
+		return false
+	}
+	return cur.UID == run.UID && cur.DeletionTimestamp.IsZero() && !cur.Spec.Cancel &&
+		cur.Status.Phase == irisv1.RunRunning && cur.Status.SandboxUID == run.Status.SandboxUID &&
+		time.Now().Before(cur.Spec.Deadline.Time)
 }
 
 func (r *RepairReconciler) fixCI(ctx context.Context, run *irisv1.Run, spec *irisv1.CISpec) (ctrl.Result, error) {
@@ -141,6 +173,9 @@ func (r *RepairReconciler) fixCI(ctx context.Context, run *irisv1.Run, spec *iri
 	}
 	switch out.Verdict {
 	case ci.Passed:
+		if !r.active(ctx, run) {
+			return ctrl.Result{}, nil
+		}
 		return r.finish(ctx, run, irisv1.RunSucceeded, ReasonRepaired, fmt.Sprintf("revision %s passes", repair.FixSHA[:7]))
 	case ci.Failed:
 		return r.finish(ctx, run, irisv1.RunFailed, ReasonRepairExhausted, "the fix still fails and no more repairs are allowed")

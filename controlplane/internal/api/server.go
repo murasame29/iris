@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	irisv1 "github.com/murasame29/iris/controlplane/api/v1alpha1"
@@ -117,7 +119,9 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	if dec.Decode(v) != nil {
 		return false
 	}
-	return !dec.More()
+	// 末尾に余分なデータや読み取りエラーがあれば拒否する。
+	var extra json.RawMessage
+	return dec.Decode(&extra) == io.EOF
 }
 
 // authorize は認可を確認し、結果を監査に残す。照会の失敗は拒否として扱う。
@@ -273,7 +277,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, id Identity) 
 			BaseSHA:     in.BaseSHA,
 			Instruction: in.Instruction,
 			Deadline:    metav1.NewTime(s.now().Add(s.RunTTL)),
-			MaxRepairs:  1,
+			MaxRepairs:  ptr.To(int32(1)),
 		},
 	}
 	if err := s.Client.Create(r.Context(), run); err != nil {
@@ -353,17 +357,29 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request, id Identity) 
 		s.deny(w, unavailable)
 		return
 	}
-	if terminal(run) {
-		writeError(w, http.StatusConflict, "conflict")
-		return
+	// 取得後に Controller が状態を変えた場合に備え、resourceVersion を条件にして更新する。
+	for attempt := 0; ; attempt++ {
+		if terminal(run) {
+			writeError(w, http.StatusConflict, "conflict")
+			return
+		}
+		patch := client.MergeFromWithOptions(run.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		run.Spec.Cancel = true
+		err := s.Client.Patch(r.Context(), run, patch)
+		if err == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if !apierrors.IsConflict(err) || attempt >= 3 {
+			s.lookupFailed(w, err)
+			return
+		}
+		pinned := run.UID
+		if _, run, err = s.loadRun(r.Context(), taskID, runID, id); err != nil || run.UID != pinned {
+			s.lookupFailed(w, apierrors.NewNotFound(irisv1.GroupVersion.WithResource("runs").GroupResource(), runID))
+			return
+		}
 	}
-	patch := client.MergeFrom(run.DeepCopy())
-	run.Spec.Cancel = true
-	if err := s.Client.Patch(r.Context(), run, patch); err != nil {
-		s.lookupFailed(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // events は状態の変化を SSE で配信する。配信のたびと一定間隔で認可を再確認し、
@@ -388,6 +404,12 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, id Identity) {
 	if allowed, unavailable := s.authorize(r, id, check, false); !allowed {
 		s.deny(w, unavailable)
 		return
+	}
+	// 接続した時点の Task と Run を固定し、削除・再作成や付け替えがあれば配信を止める。
+	pinnedTask, pinnedRun := task.UID, run.UID
+	sameTarget := func(t *irisv1.Task, cur *irisv1.Run) bool {
+		return t.UID == pinnedTask && t.Spec.OwnerID == string(id.Actor) && t.Spec.Repository == task.Spec.Repository &&
+			cur.UID == pinnedRun && cur.Spec.TaskName == taskID
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -446,7 +468,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, id Identity) {
 		case <-r.Context().Done():
 			return
 		case <-recheckTick.C:
-			if !mayRead() {
+			curTask, curRun, err := s.loadRun(r.Context(), taskID, runID, id)
+			if err != nil || !sameTarget(curTask, curRun) || !mayRead() {
 				return
 			}
 			_, _ = fmt.Fprint(w, ": keepalive\n\n")
@@ -457,6 +480,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, id Identity) {
 				if !errors.Is(err, context.Canceled) {
 					s.log().Error("events lookup", "error", err)
 				}
+				return
+			}
+			if cur.UID != pinnedRun || cur.Spec.TaskName != taskID {
 				return
 			}
 			if !send(&cur) || terminal(&cur) {

@@ -18,7 +18,11 @@ import (
 
 const maxResponse = 8 << 20
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound = errors.New("not found")
+	// ErrJobCount は実行のジョブがちょうど 1 件でないことを表す。一時的な障害とは区別する。
+	ErrJobCount = errors.New("the run does not have exactly one job")
+)
 
 type Client struct {
 	BaseURL string // 例: http://gitea.iris.svc:3000
@@ -108,22 +112,33 @@ type Run struct {
 	Conclusion string `json:"conclusion"`
 }
 
+const (
+	runsPageSize = 50
+	runsMaxPages = 5
+)
+
 // RunFor は SHA に対応する最新の実行を返す。無ければ ErrNotFound。
 func (c *Client) RunFor(ctx context.Context, repo, sha string) (*Run, error) {
-	var out struct {
-		Runs []Run `json:"workflow_runs"`
-	}
-	status, _, err := c.do(ctx, http.MethodGet, c.repoPath(repo)+"/actions/runs", nil, &out)
-	if err != nil {
-		return nil, err
-	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("list runs returned %d", status)
-	}
 	var found *Run
-	for i := range out.Runs {
-		if out.Runs[i].HeadSHA == sha && (found == nil || out.Runs[i].ID > found.ID) {
-			found = &out.Runs[i]
+	for page := 1; page <= runsMaxPages; page++ {
+		var out struct {
+			Runs []Run `json:"workflow_runs"`
+		}
+		path := fmt.Sprintf("%s/actions/runs?limit=%d&page=%d", c.repoPath(repo), runsPageSize, page)
+		status, _, err := c.do(ctx, http.MethodGet, path, nil, &out)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("list runs returned %d", status)
+		}
+		for i := range out.Runs {
+			if out.Runs[i].HeadSHA == sha && (found == nil || out.Runs[i].ID > found.ID) {
+				found = &out.Runs[i]
+			}
+		}
+		if len(out.Runs) < runsPageSize {
+			break
 		}
 	}
 	if found == nil {
@@ -151,7 +166,7 @@ func (c *Client) SingleJob(ctx context.Context, repo string, runID int64) (*Job,
 		return nil, fmt.Errorf("list jobs returned %d", status)
 	}
 	if len(out.Jobs) != 1 {
-		return nil, fmt.Errorf("expected exactly one job, found %d", len(out.Jobs))
+		return nil, fmt.Errorf("%w: found %d", ErrJobCount, len(out.Jobs))
 	}
 	return &out.Jobs[0], nil
 }
