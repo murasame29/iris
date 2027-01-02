@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -68,10 +69,32 @@ func (s *Store) CreateTenant(ctx context.Context, id, name string) error {
 	return err
 }
 
-// DeleteTenant はテナントと、所属・リポジトリ連携を物理削除する。
-func (s *Store) DeleteTenant(ctx context.Context, id string) error {
-	_, err := s.Pool.Exec(ctx, `DELETE FROM iris_tenants WHERE id = $1`, id)
-	return err
+// DeleteTenant はテナントと、連鎖して消える所属・リポジトリ連携を、監査記録と同じトランザクションで削除する。
+func (s *Store) DeleteTenant(ctx context.Context, actor int64, id string) error {
+	return s.revoke(ctx, actor, func(tx pgx.Tx, audit auditFunc) error {
+		var locked string
+		err := tx.QueryRow(ctx, `SELECT id FROM iris_tenants WHERE id = $1 FOR UPDATE`, id).Scan(&locked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		from := "tenant:" + id
+		if err := auditRows(ctx, tx, audit, `SELECT github_id::text FROM iris_memberships WHERE tenant_id = $1`, id,
+			"membership.remove", id, from); err != nil {
+			return err
+		}
+		if err := auditRows(ctx, tx, audit, `SELECT repository FROM iris_tenant_repositories WHERE tenant_id = $1`, id,
+			"repository.remove", id, from); err != nil {
+			return err
+		}
+		if err := audit("tenant.delete", &id, id, ""); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM iris_tenants WHERE id = $1`, id)
+		return err
+	})
 }
 
 // UpsertUser は GitHub のユーザー ID で登録し、login だけを更新する。
@@ -85,10 +108,37 @@ func (s *Store) UpsertUser(ctx context.Context, githubID int64, login string) er
 	return err
 }
 
-// DeleteUser はユーザーと全テナントの所属を物理削除する。
-func (s *Store) DeleteUser(ctx context.Context, githubID int64) error {
-	_, err := s.Pool.Exec(ctx, `DELETE FROM iris_users WHERE github_id = $1`, githubID)
-	return err
+// DeleteUser はユーザーと全テナントの所属を、監査記録と同じトランザクションで物理削除する。
+func (s *Store) DeleteUser(ctx context.Context, actor, githubID int64) error {
+	return s.revoke(ctx, actor, func(tx pgx.Tx, audit auditFunc) error {
+		var locked int64
+		err := tx.QueryRow(ctx, `SELECT github_id FROM iris_users WHERE github_id = $1 FOR UPDATE`, githubID).Scan(&locked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		target := strconv.FormatInt(githubID, 10)
+		rows, err := tx.Query(ctx, `SELECT tenant_id FROM iris_memberships WHERE github_id = $1`, githubID)
+		if err != nil {
+			return err
+		}
+		tenants, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		for _, t := range tenants {
+			if err := audit("membership.remove", &t, target, "user:"+target); err != nil {
+				return err
+			}
+		}
+		if err := audit("user.delete", nil, target, ""); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM iris_users WHERE github_id = $1`, githubID)
+		return err
+	})
 }
 
 // AddMembership は所属を追加する。既存の所属は役割を更新する。
@@ -102,11 +152,16 @@ func (s *Store) AddMembership(ctx context.Context, tenantID string, githubID int
 	return err
 }
 
-// RemoveMembership は所属を物理削除する。存在しなくてもエラーにしない。
-func (s *Store) RemoveMembership(ctx context.Context, tenantID string, githubID int64) error {
-	_, err := s.Pool.Exec(ctx,
-		`DELETE FROM iris_memberships WHERE tenant_id = $1 AND github_id = $2`, tenantID, githubID)
-	return err
+// RemoveMembership は所属を監査記録と同じトランザクションで物理削除する。存在しなければ何もしない。
+func (s *Store) RemoveMembership(ctx context.Context, actor int64, tenantID string, githubID int64) error {
+	return s.revoke(ctx, actor, func(tx pgx.Tx, audit auditFunc) error {
+		tag, err := tx.Exec(ctx,
+			`DELETE FROM iris_memberships WHERE tenant_id = $1 AND github_id = $2`, tenantID, githubID)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return audit("membership.remove", &tenantID, strconv.FormatInt(githubID, 10), "")
+	})
 }
 
 // AddRepository はテナントが使えるリポジトリを追加する。名前は小文字に正規化する。
@@ -120,11 +175,63 @@ func (s *Store) AddRepository(ctx context.Context, tenantID, repository string, 
 	return err
 }
 
-func (s *Store) RemoveRepository(ctx context.Context, tenantID, repository string) error {
-	_, err := s.Pool.Exec(ctx,
-		`DELETE FROM iris_tenant_repositories WHERE tenant_id = $1 AND repository = $2`,
-		tenantID, strings.ToLower(repository))
-	return err
+// RemoveRepository は連携を監査記録と同じトランザクションで物理削除する。存在しなければ何もしない。
+func (s *Store) RemoveRepository(ctx context.Context, actor int64, tenantID, repository string) error {
+	repository = strings.ToLower(repository)
+	return s.revoke(ctx, actor, func(tx pgx.Tx, audit auditFunc) error {
+		tag, err := tx.Exec(ctx,
+			`DELETE FROM iris_tenant_repositories WHERE tenant_id = $1 AND repository = $2`, tenantID, repository)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return audit("repository.remove", &tenantID, repository, "")
+	})
+}
+
+type auditFunc func(action string, tenantID *string, target, cascadedFrom string) error
+
+// revoke は fn を 1 つのトランザクションで実行する。監査に書けなければ全体を取り消す。
+func (s *Store) revoke(ctx context.Context, actor int64, fn func(pgx.Tx, auditFunc) error) error {
+	if actor <= 0 {
+		return ErrInvalid
+	}
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	audit := func(action string, tenantID *string, target, cascadedFrom string) error {
+		var from *string
+		if cascadedFrom != "" {
+			from = &cascadedFrom
+		}
+		_, err := tx.Exec(ctx,
+			`INSERT INTO iris_audit (actor, action, tenant_id, target, cascaded_from) VALUES ($1, $2, $3, $4, $5)`,
+			actor, action, tenantID, target, from)
+		return err
+	}
+	if err := fn(tx, audit); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// auditRows は query（引数 1 つ、対象の文字列を返す）の各行を action として監査に残す。
+func auditRows(ctx context.Context, tx pgx.Tx, audit auditFunc, query, tenantID, action, auditTenant, from string) error {
+	rows, err := tx.Query(ctx, query, tenantID)
+	if err != nil {
+		return err
+	}
+	targets, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, t := range targets {
+		if err := audit(action, &auditTenant, t, from); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Role は所属の役割を返す。所属がなければ ErrDenied。

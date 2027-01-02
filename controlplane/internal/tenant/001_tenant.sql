@@ -27,3 +27,14 @@ CREATE TABLE IF NOT EXISTS iris_tenant_repositories (
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (tenant_id, repository)
 );
+
+-- 失効の監査。テナントや所属の削除で消えないよう、外部キーを持たない。
+CREATE TABLE IF NOT EXISTS iris_audit (
+  id bigserial PRIMARY KEY,
+  actor bigint NOT NULL,
+  action text NOT NULL,
+  tenant_id text,
+  target text NOT NULL,
+  cascaded_from text,
+  occurred_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);

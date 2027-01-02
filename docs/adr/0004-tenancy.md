@@ -16,11 +16,20 @@
 | `iris_users` | `github_id`（GitHub のユーザー ID） | `login`（表示用、ログインごとに更新）。トークンは保存しない |
 | `iris_memberships` | `(tenant_id, github_id)` | 役割 `owner` または `member` |
 | `iris_tenant_repositories` | `(tenant_id, repository)` | テナントが使えるリポジトリ（小文字の `owner/name`）と追加者 |
+| `iris_audit` | `id`（連番） | 失効の記録。実行者、操作の種類、テナント、対象、連鎖元、時刻。テナントなどへの外部キーを持たない |
 
 - 本人の識別子は、変更できる `login` ではなく数値の GitHub ユーザー ID にする。
 - リポジトリの主キーを `tenant_id` との組にし、同じリポジトリを 2 つのテナントに連携しても行が混ざらない。
 - 外部キーはすべて `ON DELETE CASCADE` とする。
 - 削除は物理削除にする。論理削除の列（`deleted_at`）を持たないので、クエリの条件漏れで失効した所属が有効に見える経路がない。失効の記録は監査表（`iris_audit`）に残す。
+
+### 1.1 失効の監査
+
+- 所属解除（`RemoveMembership`）、連携解除（`RemoveRepository`）、ユーザー削除（`DeleteUser`）、テナント削除（`DeleteTenant`）は、実行者の GitHub ユーザー ID を必須の引数とし、監査の書き込みと削除を 1 つのトランザクションで確定する。監査に書けなければ削除も行わない。
+- 監査の操作の種類は `membership.remove`、`repository.remove`、`user.delete`、`tenant.delete`。
+- テナント削除やユーザー削除で `ON DELETE CASCADE` により連鎖して消える所属と連携は、削除前に対象を列挙し、1 行ずつ記録する。連鎖元は `cascaded_from`（`tenant:<id>` または `user:<id>`）に残す。親の行は `FOR UPDATE` で固定し、列挙後に追加された行が記録なしで連鎖削除されるのを防ぐ。
+- 存在しない対象の削除は何も消えないので記録しない。
+- 監査表は `tenant_id` を外部キーにしないため、テナントの削除後も残る。トークンは保存しない。
 
 ### 2. 役割
 
@@ -62,7 +71,7 @@ GitHub 側の権限（本人のトークンで見えるか）は、これまで�
 
 1. `internal/api` に `TenantAuthorizer` のインターフェースを追加し、`Server` の `OwnerID` による判定を `Authorize` に置き換える。リクエストにテナントを指定する方法（パスまたはヘッダー）を決める。
 2. Task と Run の CRD に `tenantID` とラベルを追加し、作成時の写しと一覧の絞り込みを実装する。
-3. 監査記録に `tenant_id` を加える。
+3. API の失効操作から、認証済みの実行者を `Store` の失効メソッドに渡す。
 4. 実アカウント 2 人で、別人による取得と操作の拒否、所属の削除後の拒否を実測する（M4 の必須条件、[issue #1](https://github.com/murasame29/iris/issues/1)）。
 
 ## 未決事項
@@ -72,3 +81,4 @@ GitHub 側の権限（本人のトークンで見えるか）は、これまで�
 - テナントの作成と所属の管理を誰が行うか（初期は運用者が DB を直接操作する想定）。
 - 1 ユーザーが複数テナントに属する場合に、リクエストでテナントを明示させるか既定値を持つか。
 - テナントの削除時に、残っている Task・Run の CR をどう回収するか。
+- 監査表（`iris_audit`）の保持期間と、古い行の削除または退避の方法。現在は無期限に残る。

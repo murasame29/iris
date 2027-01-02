@@ -6,8 +6,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
+	"reflect"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -129,7 +132,7 @@ func TestSameRepositoryInTwoTenantsStaysSeparate(t *testing.T) {
 	ctx := context.Background()
 	must(t, s.AddRepository(ctx, "t2", "acme/repo-a", bob))
 	must(t, s.Authorize(ctx, bob, "t2", "acme/repo-a"))
-	must(t, s.RemoveRepository(ctx, "t2", "acme/repo-a"))
+	must(t, s.RemoveRepository(ctx, bob, "t2", "acme/repo-a"))
 	if err := s.Authorize(ctx, bob, "t2", "acme/repo-a"); !errors.Is(err, ErrDenied) {
 		t.Fatalf("after remove: %v", err)
 	}
@@ -141,7 +144,7 @@ func TestRemoveMembershipDeniesImmediately(t *testing.T) {
 	seed(t, s)
 	ctx := context.Background()
 	must(t, s.Authorize(ctx, alice, "t1", "acme/repo-a"))
-	must(t, s.RemoveMembership(ctx, "t1", alice))
+	must(t, s.RemoveMembership(ctx, alice, "t1", alice))
 	if err := s.Authorize(ctx, alice, "t1", "acme/repo-a"); !errors.Is(err, ErrDenied) {
 		t.Fatalf("err = %v, want ErrDenied", err)
 	}
@@ -156,11 +159,11 @@ func TestDeleteUserAndTenantRemoveRows(t *testing.T) {
 	s := newStore(t)
 	seed(t, s)
 	ctx := context.Background()
-	must(t, s.DeleteUser(ctx, alice))
+	must(t, s.DeleteUser(ctx, alice, alice))
 	if err := s.Authorize(ctx, alice, "t1", "acme/repo-a"); !errors.Is(err, ErrDenied) {
 		t.Fatalf("deleted user: %v", err)
 	}
-	must(t, s.DeleteTenant(ctx, "t2"))
+	must(t, s.DeleteTenant(ctx, bob, "t2"))
 	if err := s.Authorize(ctx, bob, "t2", "acme/repo-b"); !errors.Is(err, ErrDenied) {
 		t.Fatalf("deleted tenant: %v", err)
 	}
@@ -186,5 +189,102 @@ func TestInvalidInputIsRejected(t *testing.T) {
 	}
 	if err := s.AddRepository(ctx, "t1", "no-slash", alice); !errors.Is(err, ErrInvalid) {
 		t.Errorf("repository: %v", err)
+	}
+}
+
+type auditRow struct {
+	actor                        int64
+	action, tenant, target, from string
+}
+
+func auditRows2(t *testing.T, s *Store) []auditRow {
+	t.Helper()
+	rows, err := s.Pool.Query(context.Background(),
+		`SELECT actor, action, coalesce(tenant_id,''), target, coalesce(cascaded_from,'') FROM iris_audit ORDER BY id`)
+	must(t, err)
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (auditRow, error) {
+		var a auditRow
+		err := r.Scan(&a.actor, &a.action, &a.tenant, &a.target, &a.from)
+		return a, err
+	})
+	must(t, err)
+	return out
+}
+
+func TestRevocationIsAudited(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+	must(t, s.RemoveMembership(ctx, bob, "t1", alice))
+	must(t, s.RemoveRepository(ctx, bob, "t1", "ACME/repo-a"))
+	got := auditRows2(t, s)
+	want := []auditRow{
+		{bob, "membership.remove", "t1", "1001", ""},
+		{bob, "repository.remove", "t1", "acme/repo-a", ""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("audit = %+v", got)
+	}
+	var at time.Time
+	must(t, s.Pool.QueryRow(ctx, `SELECT occurred_at FROM iris_audit LIMIT 1`).Scan(&at))
+	if at.IsZero() {
+		t.Fatal("occurred_at is empty")
+	}
+	must(t, s.RemoveMembership(ctx, bob, "t1", alice))
+	if n := len(auditRows2(t, s)); n != 2 {
+		t.Fatalf("no-op revocation was audited: %d", n)
+	}
+}
+
+func TestRevocationRollsBackWhenAuditFails(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+	_, err := s.Pool.Exec(ctx, `ALTER TABLE iris_audit ADD CONSTRAINT no_audit CHECK (false) NOT VALID`)
+	must(t, err)
+	if err := s.RemoveMembership(ctx, bob, "t1", alice); err == nil {
+		t.Fatal("RemoveMembership succeeded without audit")
+	}
+	if err := s.RemoveRepository(ctx, bob, "t1", "acme/repo-a"); err == nil {
+		t.Fatal("RemoveRepository succeeded without audit")
+	}
+	if err := s.DeleteTenant(ctx, bob, "t1"); err == nil {
+		t.Fatal("DeleteTenant succeeded without audit")
+	}
+	if err := s.DeleteUser(ctx, bob, alice); err == nil {
+		t.Fatal("DeleteUser succeeded without audit")
+	}
+	must(t, s.Authorize(ctx, alice, "t1", "acme/repo-a"))
+}
+
+func TestDeleteTenantAuditsCascadeAndOutlivesTenant(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	ctx := context.Background()
+	must(t, s.DeleteTenant(ctx, bob, "t1"))
+	got := auditRows2(t, s)
+	want := []auditRow{
+		{bob, "membership.remove", "t1", "1001", "tenant:t1"},
+		{bob, "repository.remove", "t1", "acme/repo-a", "tenant:t1"},
+		{bob, "tenant.delete", "t1", "t1", ""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("audit = %+v", got)
+	}
+	var n int
+	must(t, s.Pool.QueryRow(ctx, `SELECT count(*) FROM iris_tenants WHERE id='t1'`).Scan(&n))
+	if n != 0 {
+		t.Fatal("tenant remains")
+	}
+}
+
+func TestDeleteUserAuditsMemberships(t *testing.T) {
+	s := newStore(t)
+	seed(t, s)
+	must(t, s.AddMembership(context.Background(), "t2", alice, RoleMember))
+	must(t, s.DeleteUser(context.Background(), bob, alice))
+	got := auditRows2(t, s)
+	if len(got) != 3 || got[2].action != "user.delete" || got[0].action != "membership.remove" || got[0].from != "user:1001" {
+		t.Fatalf("audit = %+v", got)
 	}
 }
