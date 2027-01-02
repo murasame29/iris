@@ -97,19 +97,8 @@ func (c *Client) DeleteRepo(ctx context.Context, name string) error {
 
 // Push は dir の HEAD を remote の branch へ送る。トークンは引数ではなく環境変数で渡す。
 func (c *Client) Push(ctx context.Context, dir, repo, branch string) error {
-	remote := strings.TrimRight(c.BaseURL, "/") + "/" + url.PathEscape(c.Org) + "/" + url.PathEscape(repo) + ".git"
-	cmd := exec.CommandContext(ctx, "git", "-C", dir, "push", remote, "HEAD:refs/heads/"+branch)
-	basic := base64Basic("x-access-token", c.Token)
-	cmd.Env = append(os.Environ(),
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=http.extraHeader",
-		"GIT_CONFIG_VALUE_0=Authorization: Basic "+basic,
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git push failed: %s", redact(string(out), c.Token, basic))
-	}
-	return nil
+	_, err := c.git(ctx, dir, "push", c.remote(repo), "HEAD:refs/heads/"+branch)
+	return err
 }
 
 type Run struct {
@@ -180,4 +169,65 @@ func (c *Client) JobLog(ctx context.Context, repo string, jobID int64) (string, 
 
 func (c *Client) repoPath(repo string) string {
 	return "/repos/" + url.PathEscape(c.Org) + "/" + url.PathEscape(repo)
+}
+
+func (c *Client) remote(repo string) string {
+	return strings.TrimRight(c.BaseURL, "/") + "/" + url.PathEscape(c.Org) + "/" + url.PathEscape(repo) + ".git"
+}
+
+// git はトークンを環境変数で渡して git を実行する。出力からトークンは取り除く。
+func (c *Client) git(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	basic := base64Basic("x-access-token", c.Token)
+	cmd.Env = append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.extraHeader",
+		"GIT_CONFIG_VALUE_0=Authorization: Basic "+basic,
+		"GIT_AUTHOR_NAME=iris", "GIT_AUTHOR_EMAIL=iris@localhost.invalid",
+		"GIT_COMMITTER_NAME=iris", "GIT_COMMITTER_EMAIL=iris@localhost.invalid",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %s failed: %s", args[0], redact(string(out), c.Token, basic))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// Checkout は dir を空の作業領域にして、指定 SHA をそのまま取り出す。
+func (c *Client) Checkout(ctx context.Context, repo, sha, dir string) error {
+	if _, err := c.git(ctx, dir, "init", "-q"); err != nil {
+		return err
+	}
+	if _, err := c.git(ctx, dir, "fetch", "-q", "--depth", "1", c.remote(repo), sha); err != nil {
+		return err
+	}
+	if _, err := c.git(ctx, dir, "checkout", "-q", "--detach", "FETCH_HEAD"); err != nil {
+		return err
+	}
+	head, err := c.git(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if head != sha {
+		return fmt.Errorf("checked out %s, expected %s", head, sha)
+	}
+	return nil
+}
+
+// CommitAll は dir の変更をすべてコミットして、その SHA を返す。
+func (c *Client) CommitAll(ctx context.Context, dir, message string) (string, error) {
+	if _, err := c.git(ctx, dir, "add", "-A"); err != nil {
+		return "", err
+	}
+	if _, err := c.git(ctx, dir, "commit", "-q", "-m", message); err != nil {
+		return "", err
+	}
+	return c.git(ctx, dir, "rev-parse", "HEAD")
+}
+
+// Init は dir を main ブランチの空のリポジトリにする。
+func (c *Client) Init(ctx context.Context, dir string) error {
+	_, err := c.git(ctx, dir, "init", "-q", "-b", "main")
+	return err
 }
