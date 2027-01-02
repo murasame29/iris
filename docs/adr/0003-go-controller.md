@@ -16,7 +16,13 @@ Kubernetes の宣言的な状態と reconcile は、この 3 点に合う。
 
 1. **CRD で状態を持つ。** `Task`、`Run`、`Attempt`、`Approval` を CRD にする。Run の `status` に Sandbox の UID、試行番号、入力 SHA、CI 実行 ID を記録する。Controller が再起動しても、reconcile が UID を照合して回収を続ける。
 2. **Sandbox は Agent Sandbox の CR を所有する。** Run が Sandbox を `ownerReference` で所有し、削除と期限切れは finalizer で回収する。UID が一致しない Sandbox には入力を渡さない。必要な CRD がないときは開始せず、Job に切り替えない（ADR 0002 のまま）。
-3. **PostgreSQL は監査と履歴に限定する。** 起動権の排他は CRD の `resourceVersion` による楽観ロックと、試行 CR の一意な名前で確保する。DB に残すのは、監査記録、差分・ログの索引、承認の一回消費だけにする。承認の一回消費は、行ロックが必要なので DB に残す。
+3. **PostgreSQL は etcd とは別の永続レイヤーとして残す。** etcd（CRD）は Run の実行状態と reconcile の正とし、PostgreSQL は業務データの正とする。役割は次のとおり。
+   - テナントとユーザー、組織と所有関係、リポジトリの連携設定、Skills の設定
+   - 監査記録、差分・ログの索引、利用量と課金
+   - 承認の一回消費（行ロックが必要）
+   - Task・Run の履歴の検索（CR は完了後に削除してよい）
+
+   起動権の排他は CRD の `resourceVersion` による楽観ロックと、試行 CR の一意な名前で確保する。CR は DB を参照せず、Controller が必要な値を spec に写す。DB が止まっても既存の Run の回収は続ける。
 4. **API は別バイナリにする。** 本人認可と SSE を扱う API サーバーは Go の別 Deployment とし、Controller とは CR 経由でのみ通信する。Controller の ServiceAccount は作業用名前空間に限定し、`exec` 権限を持たない。
 5. **セッション型の Run を導入する。** 1 Run は 1 Sandbox を持ち、`Turn`（指示 1 回分）を追加できる。計画、編集、検証、提出判定を Turn の状態遷移として reconcile する。再修正の上限と期限は Run の spec で固定する。
 6. **ハーネスの接続は Go のアダプターにする。** Codex ACP、Kiro CLI、Kiro Crew を共通インターフェースの背後に置く。認証情報は Sandbox に渡さない。
@@ -30,7 +36,7 @@ TypeScript の実装は、Go 版が同じ検証（`poc/e2e` の成功、中断�
 | --- | --- | --- |
 | G0 | この ADR の承認、`go.mod`、CRD スキーマ、kind 上の envtest 基盤 | CRD を適用し、空の reconcile が動く |
 | G1 | `Run` Controller が Agent Sandbox を作成・回収する（UID 照合、期限、finalizer） | 停止、期限切れ、Controller 再起動後の回収を kind で確認する |
-| G2 | 本人認可の照会と API（Task・Run の作成、停止、SSE） | `poc/identity` の失効試験を Go 版で再現する |
+| G2 | 本人認可の照会と API（Task・Run の作成、停止、SSE）。既存の PostgreSQL スキーマを Go から使う | `poc/identity` の失効試験を Go 版で再現する |
 | G3 | 内部 Git と Gitea Actions の連携、修正ループ（最大 2 回の再修正） | `poc/e2e` の成功、中断、上限、失効が Go 版で通る |
 | G4 | ハーネス接続（Codex ACP、Kiro CLI、Kiro Crew） | 3 経路で同じ修正 SHA を復元する |
 | G5 | 承認と Draft PR（一回消費、提出直前の再照会） | 模擬 GitHub API で通し、実提出は別途承認を得る |
@@ -41,6 +47,6 @@ TypeScript の実装は、Go 版が同じ検証（`poc/e2e` の成功、中断�
 ## 未決事項
 
 - Agent Sandbox の CR の API バージョンと、Run から所有する際の制約を確認する。
-- 承認の一回消費を DB に残す案と、CRD の `resourceVersion` で代替する案を、G5 の前に比較する。
+- テナントとユーザーのスキーマは M4（複数ユーザー）の前に設計する。G0〜G6 は単一ユーザーのまま進める。
 - Go の依存は最新の安定版に固定し、Controller のイメージは digest で固定する。
 - Go 版の配布では、Kiro CLI を含めない方針（ADR 0001 の §4）を維持する。
