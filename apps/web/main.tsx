@@ -3,17 +3,52 @@ import { createRoot } from "react-dom/client";
 import {
   ChevronDown, CircleHelp, GitBranch, Languages, Laptop, Menu, Moon, PanelLeft, Plus, Search, Square, Sun, X,
 } from "lucide-react";
-import type { ReviewRun } from "../../poc/web/types.ts";
+import type { Config, ReviewRun } from "../../poc/web/types.ts";
 import { LocaleProvider, useLocale, type Locale } from "./locale.tsx";
+import { LiveComposer, LiveHelp } from "./live.tsx";
 import { Approval, Composer, Dialog } from "./forms.tsx";
 import { Conversation, harnesses, Review, type Tab } from "./review.tsx";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/jetbrains-mono";
 import "@fontsource-variable/noto-sans-jp";
 import "./style.css";
+import "./live.css";
 
 const endpoint = "/api/runs";
-function App() {
+async function initialize(): Promise<Config> {
+  const hash = window.location.hash;
+  if (hash.startsWith("#session=")) {
+    window.history.replaceState(null, "", location.pathname + location.search);
+    const token = /^#session=([a-f0-9]{64})$/i.exec(hash)?.[1];
+    if (!token) throw Error();
+    const session = await fetch("/api/session", { method: "POST", redirect: "error", credentials: "same-origin",
+      headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(30000) });
+    if (!session.ok) throw Error();
+  }
+  const res = await fetch("/api/config", { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30000) });
+  if (!res.ok) throw Error();
+  const config: Config = await res.json();
+  if (config.mode !== "github" && config.mode !== "fixture") throw Error();
+  return config;
+}
+
+// Exchange the URL fragment before rendering any controls or requesting Run data.
+const connection = initialize().catch(() => null);
+function Launch() {
+  const { t } = useLocale();
+  const [config, setConfig] = useState<Config | null>();
+  useEffect(() => { void connection.then(setConfig); }, []);
+  if (config) return <App config={config} expired={() => setConfig(null)} />;
+  return <main className="empty">{config === null ?
+    <p role="alert">{t("セッションを確認できません。サーバー起動時に表示された URL を開き直してください。使用済みの場合はサーバーを再起動してください。",
+      "Cannot verify this session. Reopen the URL shown when the server started. If it has already been used, restart the server.")}</p> :
+    <p role="status">{t("セッションを確認中…", "Checking session…")}</p>}</main>;
+}
+
+function App({ config, expired }: { config: Config; expired(): void }) {
+  const live = config.mode === "github" ? config : undefined;
+  const [repoId, setRepoId] = useState(live?.repositories[0]?.id);
+  const [loaded, setLoaded] = useState(false);
   const { t, title, locale, setLocale } = useLocale();
   const [theme, setTheme] = useState(() => {
     try { return localStorage.getItem("iris.theme") === "light" ? "light" : "dark"; }
@@ -63,12 +98,18 @@ function App() {
   const request = useRef(0);
   const tasks = runs.filter((r, i) => runs.findIndex(t => t.taskId === r.taskId) === i);
   const run = runs.find(r => r.id === selected) ?? runs[0];
+  const repo = run?.repository ?? live?.repositories.find(r => r.id === repoId);
+  const [owner, project] = (repo?.name ?? (live ? "GitHub/" : "iris-lab/add")).split("/");
   const history = runs.filter(r => r.taskId === run?.taskId);
   const latest = history[0]?.id === run?.id;
-  const blocked = busy || offline || runs.some(r => r.state === "running") || runs.length >= 20;
+  const blocked = !loaded || busy || offline || runs.some(r => r.state === "running") || runs.length >= 20;
   const last = run?.checks.at(-1);
   const close = () => { setDialog(undefined); setError(false); };
-  const openNew = () => { filter(""); setMenu(false); setError(false); setDialog("new"); };
+  const openNew = () => {
+    filter(""); setMenu(false); setError(false);
+    if (live && !run) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".live-start textarea")?.focus());
+    else setDialog("new");
+  };
   function choose(id: string) {
     select(id); setMenu(false); setError(false); change("changes"); expand(false);
     if (window.innerWidth <= 765) window.scrollTo({ top: 0 });
@@ -76,11 +117,13 @@ function App() {
   async function refresh() {
     const ticket = ++request.current;
     try {
-      const res = await fetch(endpoint, { signal: AbortSignal.timeout(8000) });
+      const res = await fetch(endpoint, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(live ? 30000 : 8000) });
+      if (res.status === 401 || res.status === 403) return expired();
       if (!res.ok) throw Error();
       const list: ReviewRun[] = await res.json();
       if (ticket === request.current) {
         setRuns(list);
+        setLoaded(true);
         // Keep an open review pinned if another tab starts a new Task.
         select(previous => previous || list[0]?.id || "");
         setOffline(false);
@@ -91,20 +134,24 @@ function App() {
   useEffect(() => {
     let active = true;
     let timer: number;
+    const delay = live ? (working ? 1500 : 60000) : (working || !runs.length ? 550 : 4000);
     async function loop() {
       await refresh();
-      if (active) timer = window.setTimeout(loop, working || !runs.length ? 550 : 4000);
+      if (active) timer = window.setTimeout(loop, delay);
     }
-    void loop();
+    // A successful POST already refreshes the list. Avoid rechecking GitHub twice.
+    if (live && loaded) timer = window.setTimeout(loop, delay);
+    else void loop();
     return () => { active = false; clearTimeout(timer); };
-  }, [working, runs.length]);
+  }, [working, runs.length, live, loaded]);
   async function send(path: string, body: object) {
     if (busy) return false;
     setBusy(true);
     setError(false);
     try {
-      const response = await fetch(endpoint + path, { method: "POST",
+      const response = await fetch(endpoint + path, { method: "POST", redirect: "error",
         headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      if (response.status === 401 || response.status === 403) { expired(); return false; }
       if (!response.ok) throw Error();
       if (response.status === 201) choose((await response.json()).id);
       close();
@@ -149,16 +196,17 @@ function App() {
       </button>)}
       {!shown.length && search && <p>{t("該当するタスクがありません", "No matching tasks")}</p>}</div>
       <button className="about" onClick={() => { setMenu(false); setDialog("help"); }}>
-        <Laptop /><div>{t("ローカル検証", "Local session")}<small>{t("モデル未接続", "No model connected")}</small></div><CircleHelp /></button>
+        <Laptop /><div>{live ? t("GitHub 公開リポジトリ", "Public GitHub repo") : t("ローカル検証", "Local session")}
+          <small>{live ? t("ローカルでレビュー", "Local review") : t("モデル未接続", "No model connected")}</small></div><CircleHelp /></button>
     </nav>}
     <main inert={narrow && menu}>
       <div className="top">
         {(narrow || !showNav) && <button className="icon" aria-label={toggleName} title={toggleName} onClick={toggle}>
           {narrow ? <Menu /> : <PanelLeft />}</button>}
-        <span className="repo">iris-lab <span>/</span> <strong>add</strong></span>
-        <span className="branch"><GitBranch />main</span>
+        <span className="repo" title={repo?.name}>{owner}{project && <> <span>/</span> <strong>{project}</strong></>}</span>
+        {(!live || repo) && <span className="branch" title={repo?.branch}><GitBranch /><span>{repo?.branch ?? "main"}</span></span>}
         <div className="grow" />
-        <button className="mode" onClick={() => setDialog("help")}><Laptop />{t("固定課題", "Local fixture")}</button>
+        <button className="mode" onClick={() => setDialog("help")}><Laptop />{live ? t("静的検査のみ", "Static checks only") : t("固定課題", "Local fixture")}</button>
         <span className="separator" />
         <label className="language"><Languages />
           <select aria-label={t("言語", "Language")} value={locale} onChange={e => setLocale(e.target.value as Locale)}>
@@ -170,7 +218,14 @@ function App() {
       {alert && !dialog && <p role="alert">{alert}</p>}
       {runs.length >= 20 && <p role="alert">{t("実行上限の 20 件に達しました。検証を続けるにはサーバーを再起動してください。",
         "You reached the 20-run limit. Restart the local server to start a new session.")}</p>}
-      {!run ? <div className="empty"><p>{t("ローカル検証の準備中です。", "Preparing your local session…")}</p>
+      {!run && live ? <div className="live-start">
+        {loaded ? <section>
+          <h1>{t("新しいタスク", "New task")}</h1>
+          <p>{t("公開ファイルをモデルで編集し、差分と静的検査の結果を確認します。GitHub への書き込みはありません。",
+            "Edit a public file with a model and review the diff and static checks. Nothing is written to GitHub.")}</p>
+          <LiveComposer config={live} onRepository={setRepoId} busy={blocked} submit={input => send("", input)} />
+        </section> : !offline && <p role="status">{t("リポジトリを確認中…", "Checking repository access…")}</p>}
+      </div> : !run ? <div className="empty"><p>{t("ローカル検証の準備中です。", "Preparing your local session…")}</p>
         <button className="secondary" disabled={blocked} onClick={openNew}>{t("新しいタスク", "New task")}</button></div> :
         <div className="workspace">
           <section className="conversation" aria-label={t("タスクの会話", "Task conversation")}>
@@ -182,27 +237,33 @@ function App() {
                   {t("実行", "Run")} #{history.length - history.indexOf(run)} <ChevronDown /></button>}
             </header>
             <Conversation run={run} key={run.id} first={history.at(-1)?.id === run.id} latest={latest} inspect={inspect} />
-            <Composer key={"form-" + run.id} initial={run.harness} busy={blocked}
-              submit={input => send("", { ...input, taskId: run.taskId })} />
+            {live ? <LiveComposer key={"form-" + run.id} config={live} run={run} busy={blocked}
+              submit={input => send("", input)} /> :
+              <Composer key={"form-" + run.id} initial={run.harness} busy={blocked}
+                submit={input => send("", { ...input, taskId: run.taskId })} />}
           </section>
           <Review run={run} history={history} select={choose} tab={tab} change={change} expand={() => expand(!expanded)}
             expanded={expanded} approve={() => setDialog("approval")} enabled={run.approved || canApprove} />
         </div>}
     </main>
     {dialog === "new" && <Dialog title={t("新しいタスク", "New task")} close={close}>
-      <Composer create initial="codex-acp" busy={blocked} submit={input => send("", input)} />
+      {live ? <LiveComposer config={live} busy={blocked} submit={input => send("", input)} /> :
+        <Composer create initial="codex-acp" busy={blocked} submit={input => send("", input)} />}
       {alert && <p role="alert">{alert}</p>}
     </Dialog>}
-    {dialog === "help" && <Dialog title={t("ローカル検証について", "About this local session")} close={close}>
+    {dialog === "help" && <Dialog title={live ? t("GitHub の編集について", "Editing GitHub files") :
+      t("ローカル検証について", "About this local session")} close={close}>
+      {live ? <LiveHelp /> : <>
       <p>{t("add.js の加算バグを直す固定課題です。どのハーネスを選んでも、同じ固定の修正案を使います。モデルや GitHub には接続しません。",
         "This fixture fixes an addition bug in add.js. All three harnesses use the same preset edit. No model or GitHub connection is used.")}</p>
       <p>{t("「再修正あり」では一度誤った修正を行い、次の修正でテストが成功します。差分は Git から復元し、テストは通信を遮断した Docker で実行します。",
         "Simulate retry introduces an incorrect edit before applying the fix. Git provides the diff. Tests run in Docker with networking disabled.")}</p>
       <p>{t("最大 20 件まで実行できます。サーバーを終了すると入力や履歴は消えます。",
         "You can run up to 20 times per session. Stopping the server clears messages and history.")}</p>
+      </>}
     </Dialog>}
     {dialog === "approval" && run && last && <Approval run={run} close={close} alert={alert} enabled={canApprove}
       approve={() => send("/" + run.id + "/approve", { headSha: run.headSha, ciRunId: last.runId })} />}
   </div>;
 }
-createRoot(document.getElementById("root")!).render(<LocaleProvider><App /></LocaleProvider>);
+createRoot(document.getElementById("root")!).render(<LocaleProvider><Launch /></LocaleProvider>);

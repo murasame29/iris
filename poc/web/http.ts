@@ -1,15 +1,20 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
 import { isHarnessRequest } from "../../packages/harness/index.ts";
-import type { Start, ReviewRun } from "./types.ts";
+import type { Start, ReviewRun, LiveConfig, LiveStart } from "./types.ts";
 
-type Service = {
-  list(): ReviewRun[];
-  start(input: Start): Promise<string | undefined>;
+type Viewer = {
+  list(signal: AbortSignal): ReviewRun[] | Promise<ReviewRun[] | undefined>;
   cancel(id: string): Promise<boolean>;
   approve(id: string, headSha: string, ciRunId: string): Promise<boolean>;
+};
+
+type Service = Viewer & { start(input: Start): Promise<string | undefined> };
+export type LiveService = Viewer & {
+  config: LiveConfig;
+  start(input: LiveStart): Promise<string | undefined>;
 };
 
 export const port = 4317;
@@ -25,8 +30,21 @@ function input(data: Record<string, unknown>): Start | undefined {
   return { ...request, scenario, taskId };
 }
 
-// Single-user fixture on loopback only. No credential, repository or executable is accepted.
-export function localApp(service: Service, index: string) {
+function liveInput(data: Record<string, unknown>): LiveStart | undefined {
+  const { repoId, baseSha, path, taskId, ...request } = data;
+  if (!isHarnessRequest(request) || (request.harness !== "kiro-cli" && request.harness !== "ollama")
+      || (taskId !== undefined && !identifier(taskId)) || typeof repoId !== "number" || !Number.isSafeInteger(repoId)
+      || repoId <= 0 || typeof baseSha !== "string" || !/^[0-9a-f]{40}$/.test(baseSha)
+      || typeof path !== "string" || !path || path.length > 240) return;
+  return { harness: request.harness, instruction: request.instruction, repoId, path, baseSha, taskId };
+}
+
+// Live mode requires the random launch capability even on loopback. It is sent
+// in the URL fragment, cleared by the client and exchanged once for an HTTP-only cookie.
+export function localApp(service: Service | LiveService, index: string, launch?: string) {
+  if ("config" in service ? !launch || !/^[a-f0-9]{64}$/.test(launch) : launch !== undefined) {
+    throw Error("Invalid session configuration");
+  }
   const app = new Hono();
   const secret = randomBytes(32).toString("hex");
   app.onError((_e, c) => c.json({ error: "unavailable" }, 503));
@@ -42,15 +60,27 @@ export function localApp(service: Service, index: string) {
     await next();
   });
   app.get("/", c => {
-    setCookie(c, key, secret, { path: "/api", httpOnly: true, sameSite: "Strict" });
+    if (!("config" in service)) setCookie(c, key, secret, { path: "/api", httpOnly: true, sameSite: "Strict" });
     return c.html(index);
+  });
+  app.post("/api/session", c => {
+    const header = c.req.header("Authorization");
+    if (!launch || !header || !/^Bearer [a-f0-9]{64}$/.test(header)
+        || !timingSafeEqual(Buffer.from(header.slice(7)), Buffer.from(launch))) return c.body(null, 403);
+    launch = undefined;
+    setCookie(c, key, secret, { path: "/api", httpOnly: true, sameSite: "Strict" });
+    return c.body(null, 204);
   });
   app.use("/api/*", async (c, next) => {
     if (getCookie(c, key) !== secret) return c.body(null, 403);
     await next();
   });
   // Only the local viewer can read the session's original instructions.
-  app.get("/api/runs", c => c.json(service.list()));
+  app.get("/api/config", c => c.json("config" in service ? service.config : { mode: "fixture" }));
+  app.get("/api/runs", async c => {
+    const runs = await service.list(c.req.raw.signal);
+    return runs ? c.json(runs) : c.body(null, 403);
+  });
   app.use("/api/*", bodyLimit({ maxSize: 16384, onError: c => c.body(null, 413) }));
   app.use("/api/*", async (c, next) => {
     if (c.req.method !== "POST" || c.req.header("Content-Type") !== "application/json") return c.body(null, 400);
@@ -59,6 +89,12 @@ export function localApp(service: Service, index: string) {
     await next();
   });
   app.post("/api/runs", async c => {
+    if ("config" in service) {
+      const request = liveInput(await c.req.json());
+      if (!request) return c.body(null, 400);
+      const id = await service.start(request);
+      return id ? c.json({ id }, 201) : c.body(null, 409);
+    }
     const request = input(await c.req.json());
     if (!request) return c.body(null, 400);
     const id = await service.start(request);

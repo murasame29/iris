@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { host, localApp } from "./http.ts";
-import type { ReviewRun } from "./types.ts";
+import type { ReviewRun, Start } from "./types.ts";
 
 const base = "http://" + host;
 const valid = { scenario: "direct", harness: "kiro-crew", instruction: "加算" };
@@ -11,7 +11,7 @@ async function browser(runs: ReviewRun[] = []) {
   const calls: unknown[] = [];
   const app = localApp({
     list() { reads++; return runs; },
-    async start(input) { calls.push(input); return "run-1"; },
+    async start(input: Start) { calls.push(input); return "run-1"; },
     async cancel(id) { calls.push(id); return true; },
     async approve(...args) { calls.push(args); return false; },
   }, "Iris");

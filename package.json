@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit",
     "build:web": "vite build apps/web --logLevel warn",
     "demo:web": "npm run build:web && bash packages/tasks/test-postgres.sh web",
+    "demo:github": "npm run build:web && bash packages/tasks/test-postgres.sh github",
+    "test:github": "npm run build:web && bash packages/tasks/test-postgres.sh github-browser",
     "test:web": "npm run build:web && bash packages/tasks/test-postgres.sh browser",
     "check": "npm run typecheck && npm test",
     "poc:fixture": "node poc/fixture/export.ts",

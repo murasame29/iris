@@ -1,0 +1,97 @@
+import { useId, useState } from "react";
+import { ArrowUp, ChevronDown, FileCode2, FolderGit2, GitBranch, Terminal } from "lucide-react";
+import type { LiveConfig, LiveStart, ReviewRun } from "../../poc/web/types.ts";
+import { useLocale } from "./locale.tsx";
+import { harnesses, short } from "./review.tsx";
+
+export function LiveComposer({ config, run, busy, submit, onRepository }: {
+  config: LiveConfig; run?: ReviewRun; busy: boolean; submit(input: LiveStart): Promise<boolean>;
+  onRepository?(id: number): void;
+}) {
+  const { t } = useLocale();
+  const caution = useId();
+  const [repoId, setRepo] = useState(run ? run.repository?.id : config.repositories[0]?.id);
+  const repo = config.repositories.find(r => r.id === repoId);
+  const [path, setPath] = useState(run ? run.repository?.path : repo?.files[0]);
+  const [text, setText] = useState("");
+  const [model, setModel] = useState<LiveStart["harness"] | "">(() => {
+    const initial = run?.harness ?? "ollama";
+    return config.models.find(m => m === initial) ?? "";
+  });
+  const baseSha = run?.baseSha ?? repo?.sha;
+  const available = !!repo && !!path && repo.files.includes(path) && repo.sha === baseSha;
+  const name = run ? t("再実行", "Run again") : t("タスクを開始", "Start task");
+  const kiro = model === "kiro-cli";
+
+  return <form className="live-form" onSubmit={async e => {
+    e.preventDefault();
+    if (busy || !available || !text.trim() || !model || !config.models.includes(model)) return;
+    if (await submit({ repoId: repo.id, path, baseSha, harness: model, instruction: text,
+      ...(run && { taskId: run.taskId }) })) setText("");
+  }}>
+    {run ? <small className="live-target" title={path}>
+      {t("元のファイルから再実行", "Restart from the original file")} · <code>{path} @ {short(run.baseSha)}</code>
+    </small> : <>
+      <div className="live-fields">
+        <label>{t("リポジトリ", "Repository")}
+          <span className="choice"><FolderGit2 /><select aria-label={t("リポジトリ", "Repository")} value={repoId ?? ""}
+            disabled={!config.repositories.length || busy} onChange={e => {
+              const next = config.repositories.find(r => r.id === Number(e.target.value));
+              if (!next) return;
+              setRepo(next.id);
+              setPath(next.files[0]);
+              onRepository?.(next.id);
+            }}>
+            {config.repositories.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+          </select><ChevronDown /></span>
+        </label>
+        <label>{t("ファイル", "File")}
+          <span className="choice"><FileCode2 /><select aria-label={t("ファイル", "File")} value={path ?? ""}
+            title={path} disabled={!repo?.files.length || busy} onChange={e => setPath(e.target.value)}>
+            {repo?.files.map(file => <option key={file} value={file}>{file}</option>)}
+          </select><ChevronDown /></span>
+        </label>
+      </div>
+      {repo && <small className="live-base" title={repo.sha}><GitBranch />{repo.branch} · {short(repo.sha)}</small>}
+    </>}
+    {!available && <p role="alert">{t("このファイルは現在選択できません。リポジトリと起動設定を確認してください。",
+      "This file is unavailable. Check the repository and server settings.")}</p>}
+    <div className="composer">
+      <textarea rows={run ? 2 : 4} dir="auto" maxLength={1000} value={text}
+        aria-label={run ? t("追加指示", "Follow-up instructions") : t("依頼内容", "Task instructions")}
+        placeholder={run ? t("新しい修正の指示を入力…", "Describe the next edit…") :
+          t("このファイルをどう修正しますか？", "What should change in this file?")}
+        onChange={e => setText(e.target.value)} />
+      <div className="controls">
+        <label className="choice"><Terminal /><select aria-label={t("ハーネス", "Harness")} value={model}
+          disabled={!config.models.length || busy} onChange={e => setModel(config.models.find(m => m === e.target.value) ?? "")}>
+          {!model && <option value="" disabled>{t("モデルを選択", "Select model")}</option>}
+          {config.models.map(m => <option key={m} value={m}>{harnesses[m]}</option>)}
+        </select><ChevronDown /></label>
+        <button className="primary" type="submit" aria-label={name} aria-describedby={caution}
+          disabled={!model || busy || !available || !text.trim()}>
+          {kiro ? t("Kiro に送信して実行", "Send to Kiro and run") : name}<ArrowUp />
+        </button>
+      </div>
+    </div>
+    <small id={caution} className="live-caution" aria-live="polite">
+      {kiro && <strong>{t("公開ファイルの全文と指示を Kiro に送信し、クレジットを消費します。",
+        "The entire public file and your instructions will be sent to Kiro and use credits.")} </strong>}
+      {model === "ollama" && t("ローカルの Ollama で編集します。", "Edits run locally with Ollama. ")}
+      {t("秘密情報は入力しないでください。モデルは自動で切り替わりません。",
+        "Do not enter secrets. Models never switch automatically.")}
+    </small>
+  </form>;
+}
+
+export function LiveHelp() {
+  const { t } = useLocale();
+  return <>
+    <p>{t("GitHub の公開リポジトリから選んだファイルを、指定したモデルで編集します。確認するのは静的検査と差分だけです。リポジトリのコードやテストは実行しません。",
+      "The selected model edits one file from a public GitHub repository. Iris shows the diff and static checks only. It does not run the repository’s code or tests.")}</p>
+    <p>{t("Ollama はローカルで動作します。Kiro CLI を選ぶと公開ファイルの全文と指示を Kiro に送信し、クレジットを消費します。秘密情報は入力しないでください。モデルは自動で切り替わりません。",
+      "Ollama runs locally. Kiro CLI sends the entire public file and your instructions to Kiro and uses credits. Do not enter secrets. Models never switch automatically.")}</p>
+    <p>{t("追加指示では元の SHA のファイルから新しく編集します。承認と下書きの保存はローカルのみで、GitHub への書き込みや PR の作成はありません。",
+      "Follow-ups start from the file at its original SHA. Drafts and approvals stay local. Iris never pushes changes or opens a pull request on GitHub.")}</p>
+  </>;
+}

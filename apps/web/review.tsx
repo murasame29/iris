@@ -14,7 +14,8 @@ export function Status({ run }: { run: ReviewRun }) {
   const { t } = useLocale();
   const Icon = { succeeded: CircleCheck, running: LoaderCircle, failed: CircleX, cancelled: Square }[run.state];
   const text = {
-    succeeded: run.approved ? t("承認済み", "Approved") : t("CI 成功", "CI passed"),
+    succeeded: run.approved ? t("承認済み", "Approved") :
+      run.repository ? t("静的検査成功", "Static checks passed") : t("CI 成功", "CI passed"),
     failed: t("失敗", "Failed"), cancelled: t("停止済み", "Stopped"), running: t("実行中", "Running"),
   }[run.state];
   return <span className={"status " + run.state}><Icon />{text}</span>;
@@ -43,18 +44,53 @@ function syntax(line: string) {
     i % 2 ? <span key={i} className={s === "add" ? "fn" : "keyword"}>{s}</span> : s);
 }
 
+function LiveMessage({ run }: { run: ReviewRun }) {
+  const { t } = useLocale();
+  const model = harnesses[run.harness];
+  if (run.state === "running") {
+    switch (run.phase) {
+      case "fetch": return t("GitHub の権限と元ファイルを確認中…", "Checking GitHub access and the original file…");
+      case "model": return t(model + " で編集中…", "Editing with " + model + "…");
+      case "check": return t("静的検査を実行中…", "Running static checks…");
+      case "review": return t("差分を確認中…", "Verifying the diff…");
+      default: return t("編集を準備中…", "Preparing the edit…");
+    }
+  }
+  if (run.state === "cancelled") return t("実行を停止しました。", "The run was stopped.");
+  if (run.state === "failed") {
+    switch (run.failure) {
+      case "access": return t("GitHub の権限またはベース SHA を確認できません。アカウントとブランチを確認してください。",
+        "Could not verify GitHub access or the base SHA. Check the account and branch.");
+      case "repository": return t("元のファイルを準備できません。リポジトリとファイルの状態を確認してください。",
+        "Could not prepare the original file. Check the repository and file.");
+      case "model": return t(model + " の編集を完了できません。モデルの設定と依頼内容を確認してください。",
+        "Could not complete the edit with " + model + ". Check your model settings and instructions.");
+      case "check": return t("静的検査に合格しませんでした。依頼内容を見直してください。",
+        "Static checks did not pass. Review your instructions.");
+      case "review": return t("差分を検証できませんでした。この実行は承認できません。",
+        "Could not verify the diff. This run cannot be approved.");
+      default: return t("編集を完了できませんでした。", "Could not complete the edit.");
+    }
+  }
+  return t("表示できる差分がありません。", "No diff is available.");
+}
+
 function Diff({ run }: { run: ReviewRun }) {
   const { t } = useLocale();
   const [open, toggle] = useState(true);
   if (!run.patch) {
     const Icon = run.state === "running" ? LoaderCircle : run.state === "failed" ? TriangleAlert : Square;
     return <div className={"empty " + run.state}><Icon />
-      {run.state === "running" ? t("テスト完了後に差分が表示されます。", "Changes will appear when the tests finish.") :
+      {run.repository ? <LiveMessage run={run} /> :
+        run.state === "running" ? t("テスト完了後に差分が表示されます。", "Changes will appear when the tests finish.") :
         run.state === "failed" ? t("Docker と検証用イメージを確認し、再実行してください。", "Check Docker and the fixture images, then run again.") :
           t("実行を停止しました。追加指示を送ると再実行できます。", "Run stopped. Send a follow-up to try again.")}</div>;
   }
-  // The pinned fixture can only emit a single hunk in add.js.
-  const lines = run.patch.trimEnd().split("\n").slice(4);
+  const path = run.repository?.path ?? "add.js";
+  // Skip the Git metadata, preserving trailing spaces and empty context lines.
+  const patch = run.patch.split("\n");
+  const start = patch.findIndex(l => l.startsWith("@@ "));
+  const lines = start < 0 ? [] : patch.slice(start);
   const additions = lines.filter(l => l.startsWith("+")).length;
   const deletions = lines.filter(l => l.startsWith("-")).length;
   const download = t("差分をダウンロード", "Download patch");
@@ -62,20 +98,27 @@ function Diff({ run }: { run: ReviewRun }) {
   return <section className="diff">
     <div className="filebar">
       <button aria-expanded={open} onClick={() => toggle(!open)}>{open ? <ChevronDown /> : <ChevronRight />}
-        <b className="js">JS</b><strong>add.js</strong></button>
+        {run.repository ? <FileCode2 /> : <b className="js">JS</b>}<strong title={path}>{path}</strong></button>
       <div className="grow" /><code className="plus">+{additions}</code><code className="minus">−{deletions}</code>
       <span className="separator" />
       <CopyButton label={t("差分をコピー", "Copy diff")} value={run.patch} />
       <a className="icon" aria-label={download} title={download} download={"iris-" + short(run.id) + ".patch"}
         href={"data:text/plain;charset=utf-8," + encodeURIComponent(run.patch)}><Download /></a>
     </div>
-    {open && <div className="code" tabIndex={0} role="region" aria-label={t("add.js の差分", "Diff for add.js")}>
+    {open && <div className={run.repository ? "code real-file" : "code"} tabIndex={0} role="region" aria-label={t(path + " の差分", "Diff for " + path)}>
       {lines.map((l, i) => {
-        if (l.startsWith("@@")) return <div className="hunk" key={i}>{l}</div>;
+        const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l);
+        if (hunk) {
+          before = Number(hunk[1]);
+          after = Number(hunk[2]);
+          return <div className="hunk" key={i}>{l}</div>;
+        }
+        if (!l) return null;
         const sign = l[0];
+        if (sign === "\\") return <div className="hunk" key={i}>{t("末尾に改行なし", "No newline at end of file")}</div>;
         return <div className={"line " + (sign === "+" ? "added" : sign === "-" ? "removed" : "")} key={i}>
-          <span>{sign !== "+" ? ++before : ""}</span><span>{sign !== "-" ? ++after : ""}</span>
-          <code>{sign}</code><pre>{syntax(l.slice(1))}</pre></div>;
+          <span>{sign !== "+" ? before++ : ""}</span><span>{sign !== "-" ? after++ : ""}</span>
+          <code>{sign}</code><pre>{run.repository ? l.slice(1) : syntax(l.slice(1))}</pre></div>;
       })}
     </div>}
   </section>;
@@ -86,16 +129,19 @@ function Checks({ run, compact = false }: { run: ReviewRun; compact?: boolean })
   const names = [t("修正前のテスト", "Baseline tests"), t("修正後のテスト", "Tests after fix"), t("再修正後のテスト", "Tests after retry")];
   const last = run.checks.at(-1);
   return <section className="checks">
-    <div className="sectionbar"><h3>{t("テスト結果", "Test results")}</h3>
+    <div className="sectionbar"><h3>{run.repository ? t("静的検査", "Static checks") : t("テスト結果", "Test results")}</h3>
       {last && <span>{last.passed}/{last.tests} {t("件成功", "passed")}</span>}</div>
+    {run.repository && <p className="subtle check-note">{t("リポジトリのコードやテストは実行していません。",
+      "No repository code or tests were run.")}</p>}
     {!last && <p className="subtle">{t("まだ結果はありません。", "No results yet.")}</p>}
     {run.checks.map(c => <details key={c.runId} open={!compact}>
       <summary>{c.success ? <CircleCheck className="plus" /> : <CircleX className="minus" />}
-        <span className="grow">{names[c.attempt]}</span>
+        <span className="grow">{run.repository ? c.sha === run.baseSha ? t("編集前", "Original file") :
+          t("編集後", "Edited file") : names[c.attempt]}</span>
         <code>{short(c.sha)}</code>
         <span className={c.success ? "plus" : "minus"}>{c.passed}/{c.tests}</span>
         <ChevronDown /></summary>
-      <dl><dt>{t("CI 実行 ID", "CI run ID")}</dt><dd>{c.runId}</dd>
+      <dl><dt>{run.repository ? t("検査 ID", "Check ID") : t("CI 実行 ID", "CI run ID")}</dt><dd>{c.runId}</dd>
         <dt>{t("コミット SHA", "Commit SHA")}</dt><dd>{c.sha}</dd>
         <dt>{t("成功", "Passed")}</dt><dd>{c.passed}</dd>
         <dt>{t("失敗", "Failed")}</dt><dd>{c.tests - c.passed}</dd></dl>
@@ -111,6 +157,8 @@ export function Review({ run, history, select, tab, change, expand, expanded, ap
 }) {
   const { t, when } = useLocale();
   const last = run.checks.at(-1);
+  const verified = !run.repository || !!(run.patch && last?.success && last.sha === run.headSha && last.tests > 0
+    && last.passed === last.tests && run.headSha !== run.baseSha);
   const zoom = expanded ? t("分割表示に戻す", "Restore split view") : t("作業領域を広げる", "Expand workspace");
   const tabs = [
     ["changes", GitCompareArrows, t("変更内容", "Changes"), run.patch ? "1" : "0"],
@@ -145,9 +193,12 @@ export function Review({ run, history, select, tab, change, expand, expanded, ap
       <Status run={run} />
       <div className="grow" />
       {run.state === "succeeded" && <button className={run.approved ? "secondary" : "primary"}
-        disabled={!enabled} onClick={approve}>{run.approved ? <ClipboardCheck /> : <GitPullRequestDraft />}
-        {run.approved ? t("承認内容を表示", "View approval") : t("Draft PR を確認", "Review draft PR")}</button>}
-      {run.state !== "succeeded" && <span className="subtle">{t("承認にはテストの成功が必要です", "Approval requires passing CI")}</span>}
+        disabled={!enabled || !verified} onClick={approve}>{run.approved ? <ClipboardCheck /> : <GitPullRequestDraft />}
+        {run.approved ? t("承認内容を表示", "View approval") :
+          run.repository ? t("変更を確認", "Review changes") : t("Draft PR を確認", "Review draft PR")}</button>}
+      {run.state !== "succeeded" && <span className="subtle">{run.repository ?
+        t("承認には静的検査の成功が必要です", "Approval requires passing static checks") :
+        t("承認にはテストの成功が必要です", "Approval requires passing CI")}</span>}
     </div>
   </section>;
 }
@@ -158,7 +209,19 @@ export function Conversation({ run, first, latest, inspect }: {
   const { t, instruction, when } = useLocale();
   const last = run.checks.at(-1);
   const steps: ReactNode[] = [];
+  const repo = run.repository;
+  if (repo && run.patch) steps.push(<button onClick={() => inspect("changes")}>
+    <FileCode2 />{t("編集内容を確認", "Review edit")}<code>{short(run.baseSha)} → {run.headSha && short(run.headSha)}</code>
+  </button>);
   for (const c of run.checks) {
+    if (repo) {
+      steps.push(<button onClick={() => inspect("checks")}>
+        {c.success ? <CircleCheck className="plus" /> : <CircleX className="minus" />}
+        {c.sha === run.baseSha ? t("編集前の静的検査", "Original file checks") : t("編集後の静的検査", "Edited file checks")}
+        <span>{c.passed}/{c.tests} {t("件成功", "passed")}</span>
+      </button>);
+      continue;
+    }
     if (c.attempt) steps.push(<button onClick={() => inspect("changes")}>
       <FileCode2 />{c.attempt === 1 ? t("修正を適用", "Applied fix") : t("再修正を適用", "Applied retry")}
       <code>add.js</code></button>);
@@ -172,18 +235,25 @@ export function Conversation({ run, first, latest, inspect }: {
     <div className="request"><p dir="auto">{instruction(run, first)}</p><small>{when(run.startedAt)}</small></div>
     <article>
       <header><img width="23" src="/assets/iris.svg" alt="" /><strong>Iris</strong><span>{harnesses[run.harness]}</span></header>
-      <p>{t("隔離環境で ", "Testing ")}<code>add.js</code>
-        {t(" の不具合を再現します。", " in isolation to reproduce the bug.")}</p>
+      {repo ? <p>
+        {first ? t("編集対象", "Editing target") : t("元の SHA から再実行", "Restarting from the original SHA")}
+        {" · "}<code className="target-path">{repo.path}</code> <code>{short(run.baseSha)}</code>
+      </p> : <p>{t("隔離環境で ", "Testing ")}<code>add.js</code>
+        {t(" の不具合を再現します。", " in isolation to reproduce the bug.")}</p>}
       <ol>{steps.map((step, i) => <li key={i}>{step}</li>)}
-        {run.state === "running" && <li><span><LoaderCircle className="spin" />{t("検証中…", "Running tests…")}</span></li>}
+        {run.state === "running" && <li><span role="status"><LoaderCircle className="spin" />
+          {repo ? <LiveMessage run={run} /> : t("検証中…", "Running tests…")}</span></li>}
       </ol>
       {run.state === "succeeded" && last ? <>
+        {repo ? <p>{t(harnesses[run.harness] + " の変更が静的検査に合格しました。テストは実行していません。差分を確認してください。",
+          "The edit from " + harnesses[run.harness] + " passed static checks. Tests were not run. Review the diff before using it.")}</p> :
         <p>{t("加算関数が引き算をしていたため、", "The function was subtracting. I changed ")}
           <code>a - b</code>{t(" を ", " to ")}<code>a + b</code>
-          {t(" に変更しました。テストは " + last.tests + " 件すべて成功しました。", last.tests === 2 ? ". Both tests passed." : ". All " + last.tests + " tests passed.")}</p>
+          {t(" に変更しました。テストは " + last.tests + " 件すべて成功しました。", last.tests === 2 ? ". Both tests passed." : ". All " + last.tests + " tests passed.")}</p>}
         {!latest && !run.approved && <p className="subtle">{t("承認できるのは最新の実行だけです。", "Only the latest run can be approved.")}</p>}
         {run.approved && <p className="plus"><ClipboardCheck />{t("ローカルで承認しました。", "Approved locally.")}</p>}
-      </> : run.state === "failed" ? <p>{t("検証を完了できませんでした。Docker の状態を確認してください。",
+      </> : repo && run.state !== "running" ? <p><LiveMessage run={run} /></p> :
+        run.state === "failed" ? <p>{t("検証を完了できませんでした。Docker の状態を確認してください。",
         "The run failed. Check that Docker is running and both images are available.")}</p> :
         run.state === "cancelled" ? <p><X />{t("実行を停止しました。", "The run was stopped.")}</p> : null}
     </article>

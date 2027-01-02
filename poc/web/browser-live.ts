@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { mkdtemp } from "node:fs/promises";
+import { chromium } from "playwright";
+import type { ReviewRun } from "./types.ts";
+import { withDemo } from "./server.ts";
+
+const args = process.argv.slice(2);
+if (args.length && (args.length !== 1 || args[0] !== "--kiro-included-credits")) throw Error("Invalid options");
+const kiro = args.length === 1;
+const harness = kiro ? "kiro-cli" : "ollama";
+const name = "murasame29/iris";
+const path = kiro ? "packages/harness/README.md" : "fixtures/add/add.js";
+const before = kiro ? "# 共通実行インターフェース" : "  return a - b;";
+const after = kiro ? "# ハーネスの共通実行インターフェース" : "  return a + b;";
+const instruction = kiro ? "見出しの「" + before + "」を「" + after + "」に置き換えてください。変更はこの一箇所だけにしてください。"
+  : 'Fix the add function. Replace "a - b" with "a + b" and change nothing else.';
+
+// One opt-in request. Never log the launch capability, raw instructions, model response or a failed page.
+await withDemo(async url => {
+  const browser = await chromium.launch();
+  let stage = "launch";
+  try {
+    const context = await browser.newContext({ locale: "ja-JP", viewport: { width: 1440, height: 900 } });
+    const page = await context.newPage();
+    const origin = new URL(url).origin;
+    const errors: string[] = [];
+    page.on("pageerror", () => errors.push("browser error"));
+    await context.route("**/*", route => {
+      if (new URL(route.request().url()).origin === origin) return route.continue();
+      errors.push("unexpected request");
+      return route.abort();
+    });
+    const label = (name: string) => page.getByLabel(name, { exact: true });
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const dir = process.env.IRIS_CAPTURE_LIVE === "1" ? await mkdtemp("/tmp/iris-browser-") : undefined;
+    if (dir) console.log("Screenshots", dir);
+    async function capture(name: string) {
+      if (!dir) return;
+      await page.evaluate(() => document.fonts.ready.then(() => true));
+      await page.screenshot({ path: dir + "/" + name + ".png", animations: "disabled" });
+    }
+    await page.goto(url);
+    await label("リポジトリ").selectOption({ label: name });
+    assert.equal(new URL(page.url()).hash, "");
+    await label("ファイル").selectOption(path);
+    assert.equal(await label("ハーネス").inputValue(), "ollama");
+    await label("ハーネス").selectOption(harness);
+    await label("依頼内容").fill(instruction);
+    await fits();
+    await capture("start-ja");
+    stage = "submit";
+    const finished = page.waitForResponse(async res => {
+      if (res.url() !== origin + "/api/runs" || res.request().method() !== "GET") return false;
+      if (!res.ok()) return true;
+      const runs = await res.json() as ReviewRun[];
+      return !!runs[0] && runs[0].state !== "running";
+    }, { timeout: 300_000 });
+    void finished.catch(() => {});
+    const submitted = page.waitForResponse(res => res.url() === origin + "/api/runs" && res.request().method() === "POST");
+    await button("タスクを開始").click();
+    assert.equal((await submitted).status(), 201);
+    stage = "execution";
+    const response = await finished;
+    assert.equal(response.status(), 200);
+    const [run] = await response.json() as ReviewRun[];
+    if (run.failure) stage = run.failure;
+    assert.equal(run.state, "succeeded");
+    assert.equal(run.harness, harness);
+    assert.equal(run.repository?.name, name);
+    assert.equal(run.repository?.path, path);
+    assert.equal(run.checks.length, 1);
+    const [check] = run.checks;
+    assert.ok(run.headSha && run.headSha !== run.baseSha && check.success && check.sha === run.headSha
+      && check.tests === 2 && check.passed === 2);
+    stage = "diff";
+    await page.locator(".real-file").waitFor();
+    assert.deepEqual(await page.locator(".line.removed pre").allTextContents(), [before]);
+    assert.deepEqual(await page.locator(".line.added pre").allTextContents(), [after]);
+    await fits();
+    await capture("diff-ja");
+    await label("言語").selectOption("en");
+    await page.getByText("Static checks passed", { exact: true }).first().waitFor();
+    await page.locator(".tabs button").nth(1).click();
+    await page.getByText(check.runId, { exact: true }).first().waitFor();
+    await capture("checks-en");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await fits();
+    await capture("mobile-en");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    stage = "review";
+    await button("Review changes").click();
+    await page.locator("dialog summary").click();
+    assert.deepEqual(await page.locator("dialog dd").allTextContents(), [run.baseSha, run.headSha, check.runId]);
+    // This smoke test never calls a remote write API. Approval is local to the disposable database.
+    const approve = button("Approve locally");
+    if (await approve.isEnabled()) {
+      await approve.click();
+      await button("View approval").waitFor({ timeout: 90_000 });
+    }
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ harness, path, base: run.baseSha, revision: run.headSha, check: check.runId,
+      passed: check.passed, localApproval: await button("View approval").isVisible() }));
+  } catch { throw Error("Live browser test stopped at " + stage); }
+  finally { await browser.close(); }
+}, { names: [name], kiro, signal: AbortSignal.timeout(420_000) });

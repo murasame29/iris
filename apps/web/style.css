@@ -114,12 +114,14 @@ option { color:var(--ink); background:var(--panel) }
 .transcript header span { font-size:12px; color:var(--muted); font-weight:450; margin-left:2px }
 .transcript article p { font-size:13.5px; margin:9px 0 }
 .transcript p code,.transcript button code { white-space:nowrap; background:var(--raised); padding:1px 5px; border-radius:4px; font-size:12.5px }
+.transcript p .target-path { white-space:normal; overflow-wrap:anywhere }
 .transcript article p svg { vertical-align:middle; margin-right:6px }
 .transcript ol { list-style:none; margin:14px 0 15px; padding:0 }
 .transcript li { position:relative; padding:2px 0 }
 .transcript li:not(:last-child)::before { content:""; position:absolute; top:29px; left:12px; height:calc(100% - 20px); border-left:1px solid var(--stroke) }
 .transcript li button,.transcript li > span { position:relative; display:inline-flex; align-items:center;
   gap:10px; color:var(--second); font-size:13px; font-weight:450; padding:5px }
+.transcript li button { text-align:left; white-space:normal; max-width:100% }
 .transcript li button:hover { background:var(--raised) }
 .transcript li button span { font-size:12px; color:var(--muted) }
 .transcript li button code { font-size:12px }
@@ -154,19 +156,21 @@ textarea { display:block; width:100%; padding:0 4px; font-size:14px; min-height:
 .sectionbar code { gap:7px }
 .diff { background:var(--bg); border:1px solid var(--rule); border-radius:9px }
 .filebar { padding:0 9px 0 12px; height:43px; gap:5px; border-radius:9px 9px 0 0; background:var(--raised) }
-.filebar button:first-child { gap:9px }
-.filebar strong { font:550 12.5px var(--mono) }
+.filebar button:first-child { gap:9px; min-width:0; justify-content:flex-start }
+.filebar strong { font:550 12.5px var(--mono); overflow:hidden; text-overflow:ellipsis }
 .filebar code { font-size:12px; font-weight:550; margin:0 2px }
 .filebar .separator { margin:0 4px }
 .filebar .icon { width:26px; height:28px }
 .filebar .icon svg { width:15px }
 .js { background:#e9d262; color:#302a0e; font:700 10px "Geist Variable",sans-serif; border-radius:3px; padding:2px 2px 0 }
 .code { overflow:auto; padding-bottom:10px; border-radius:0 0 8px 8px }
-.line,.hunk { height:31px; min-width:336px; display:flex; align-items:center }
-.hunk { padding-left:85px; background:var(--hunk); color:var(--blue); font:12px var(--mono) }
+.line,.hunk { height:31px; min-width:100%; width:max-content; display:flex; align-items:center }
+.hunk { padding:0 15px 0 85px; white-space:pre; background:var(--hunk); color:var(--blue); font:12px var(--mono) }
 .line > span { width:34px; text-align:right; color:var(--muted); font:11.5px/31px var(--mono); padding-right:9px; user-select:none }
 .line > code { width:31px; text-align:center }
-.line pre { font-size:13px }
+.line pre { font-size:13px; padding-right:14px }
+.code.real-file .line > span { width:47px }
+.code.real-file .hunk { padding-left:107px }
 .added { background:var(--added) }
 .removed { background:var(--removed) }
 .added > code,.added > span { color:var(--green) }
@@ -174,6 +178,7 @@ textarea { display:block; width:100%; padding:0 4px; font-size:14px; min-height:
 .keyword { color:var(--purple) }
 .fn { color:var(--blue) }
 .diff + .checks { margin-top:10px }
+.check-note { margin-bottom:12px }
 .checks summary,.row { width:100%; display:flex; align-items:center; gap:12px; padding:13px 2px;
   min-height:48px; text-align:left; border-top:1px solid var(--rule); border-radius:0; font-size:13px }
 summary::-webkit-details-marker { display:none }
@@ -185,7 +190,7 @@ summary::-webkit-details-marker { display:none }
 dt { color:var(--muted); font-size:12px; margin:8px 0 1px }
 dd { font:12px/1.6 var(--mono); overflow-wrap:anywhere }
 .row small { margin-top:3px }
-.review-action { gap:10px; padding:15px 21px; border-top:1px solid var(--rule) }
+.review-action { flex-wrap:wrap; gap:10px; padding:15px 21px; border-top:1px solid var(--rule) }
 .empty { display:flex; align-items:center; justify-content:center; gap:12px; padding:36px 15px; color:var(--muted); font-size:13px }
 .notice { position:absolute; top:100%; right:0; color:var(--ink); background:var(--soft); padding:6px 10px; border-radius:6px; z-index:2; font-size:12px }
 dialog { width:min(490px,94vw); padding:24px; border:none; border-radius:16px; background:var(--panel);
@@ -242,7 +247,6 @@ dialog p,[role=alert] { color:var(--second); font-size:13px; line-height:1.8; ma
   .review { scroll-margin-top:50px }
   .inspection { padding-inline:14px; padding-bottom:14px }
   .sectionbar { padding:16px 0 10px }
-  .line,.hunk { min-width:296px }
   .line > span { width:23px; padding-right:6px }
   .line > code { width:24px }
   .hunk { padding-left:60px }

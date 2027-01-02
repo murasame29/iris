@@ -1,0 +1,33 @@
+.top .repo,.top .branch > span,.live-target {
+  overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+}
+.top .branch { min-width:0; max-width:30% }
+.top .language,.top .mode { flex-shrink:0 }
+.live-start {
+  flex:1; display:flex; flex-direction:column; align-items:center;
+  padding:36px 24px; overflow:auto;
+}
+.live-start section,.live-start > p { width:min(100%,610px); margin:auto }
+.live-start h1 { font-size:clamp(22px,3vw,28px); letter-spacing:-.035em }
+.live-start section > p { color:var(--second); margin-top:6px; line-height:1.8 }
+.live-fields {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,202px),1fr));
+  gap:12px; margin:22px 0 7px;
+}
+.live-fields label { color:var(--second); font-size:12.5px; font-weight:550; min-width:0 }
+.live-fields .choice {
+  margin-top:6px; border:1px solid var(--stroke); background:var(--panel); border-radius:8px;
+}
+.live-fields select { width:100%; min-width:0; text-overflow:ellipsis; font-size:13px; padding-block:10px; color:var(--ink) }
+.live-base { display:flex; align-items:center; gap:5px; overflow-wrap:anywhere; margin:8px 0 16px }
+.live-base svg { width:13px }
+.live-target { margin-bottom:8px }
+.live-target code { font-size:11px; color:var(--second) }
+.live-form .controls { flex-wrap:wrap; gap:7px; justify-content:space-between }
+.live-form .primary { margin-left:auto; font-size:12.5px; padding-inline:12px }
+.live-caution { margin:9px 2px 0; line-height:1.65 }
+.live-caution strong { color:var(--purple); display:block; font-weight:550 }
+@media (max-width:765px) {
+  .live-start { padding:26px 17px; overflow:visible }
+  .top .branch { max-width:21% }
+}

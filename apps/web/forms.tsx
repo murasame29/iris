@@ -63,25 +63,35 @@ export function Approval({ run, close, alert, enabled, approve }: {
   const { t, title } = useLocale();
   const last = run.checks.at(-1);
   if (!last || !run.headSha) return null;
-  const description = t("add.js で減算していた処理を加算に修正しました。", "Replaced subtraction with addition in add.js.");
+  const repo = run.repository;
+  const target = repo ? repo.name + " · " + repo.branch : "iris-lab/add · main";
+  const checks = repo ? t("静的検査", "Static checks") : "CI";
+  const description = repo ? t(
+    harnesses[run.harness] + " で " + repo.path + " を編集しました。静的検査のみ実施し、テストは実行していません。",
+    harnesses[run.harness] + " edited " + repo.path + ". Only static checks ran. No tests were executed.") :
+    t("add.js で減算していた処理を加算に修正しました。", "Replaced subtraction with addition in add.js.");
+  const local = t("承認はこの端末の検証用です。GitHub に PR は作成されません。",
+    "Approval is local to this session. No pull request will be created on GitHub.");
   const markdown = "## " + title(run) + "\n\n" + description + "\n\n"
-    + "- " + t("変更先", "Target") + "  iris-lab/add · main\n- " + t("修正 SHA", "Head SHA") + "  " + run.headSha
-    + "\n- CI  " + last.runId + " (" + last.passed + "/" + last.tests + t(" 件成功", " passed") + ")\n";
-  return <Dialog title={t("Draft PR の確認", "Review draft PR")} close={close}>
+    + "- " + t("変更先", "Target") + "  " + target
+    + (repo ? "\n- " + t("ベース SHA", "Base SHA") + "  " + run.baseSha : "")
+    + "\n- " + t("修正 SHA", "Head SHA") + "  " + run.headSha
+    + "\n- " + checks + "  " + last.runId + " (" + last.passed + "/" + last.tests + t(" 件成功", " passed") + ")\n"
+    + (repo ? "\n" + local + "\n" : "");
+  return <Dialog title={repo ? t("変更の確認", "Review changes") : t("Draft PR の確認", "Review draft PR")} close={close}>
     <div className="draft">
       <strong dir="auto">{title(run)}</strong>
       <p>{description}</p>
-      <code><GitBranch />iris-lab/add · main</code>
+      <code><GitBranch />{target}</code>
       <code><GitCommitHorizontal />{short(run.baseSha)} → {short(run.headSha)}</code>
-      <span className="plus"><CircleCheck />{last.passed}/{last.tests} {t("件成功", "passed")} · CI {short(last.runId)}</span>
-      <details><summary>{t("SHA と CI ID をすべて表示", "Show full SHAs and CI ID")}</summary>
+      <span className="plus"><CircleCheck />{last.passed}/{last.tests} {t("件成功", "passed")} · {checks} {short(last.runId)}</span>
+      <details><summary>{repo ? t("SHA と検査 ID をすべて表示", "Show full SHAs and check ID") : t("SHA と CI ID をすべて表示", "Show full SHAs and CI ID")}</summary>
         <dl><dt>{t("ベース SHA", "Base SHA")}</dt><dd>{run.baseSha}</dd>
           <dt>{t("修正 SHA", "Head SHA")}</dt><dd>{run.headSha}</dd>
-          <dt>{t("CI 実行 ID", "CI run ID")}</dt><dd>{last.runId}</dd></dl>
+          <dt>{repo ? t("検査 ID", "Check ID") : t("CI 実行 ID", "CI run ID")}</dt><dd>{last.runId}</dd></dl>
       </details>
     </div>
-    <p>{t("承認はこの端末の検証用です。GitHub に PR は作成されません。",
-      "Approval is local to this session. No pull request will be created on GitHub.")}</p>
+    <p>{local}</p>
     {alert && <p role="alert">{alert}</p>}
     <footer><CopyButton label={t("下書きをコピー", "Copy draft")} value={markdown} /><div className="grow" />
       {run.approved ? <span className="plus"><CircleCheck />{t("承認済み", "Approved")}</span> :

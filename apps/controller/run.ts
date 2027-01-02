@@ -16,6 +16,7 @@ export type Options = {
   authorize(attempt: Attempt, signal: AbortSignal): Promise<boolean>;
   sandbox: Adapter;
   deadline: number; // Unix milliseconds
+  accessTimeoutMs?: number;
   signal: AbortSignal;
 };
 export type Result = "not_claimed" | "retryable" | "cancelled" | "failed" | "cleanup_failed" | "succeeded";
@@ -56,7 +57,8 @@ export async function execute(input: Attempt, options: Options): Promise<Result>
   async function bounded(check: Check, parent = signal) {
     const limit = new AbortController();
     const until = AbortSignal.any([parent, limit.signal]);
-    const timeout = setTimeout(() => limit.abort(), 5000);
+    const budget = check === access ? Math.min(options.accessTimeoutMs ?? 5000, 15000) : 5000;
+    const timeout = setTimeout(() => limit.abort(), budget);
     try {
       return await interruptible(() => check(until), until) === true && !until.aborted;
     } catch {
