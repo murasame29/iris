@@ -36,7 +36,7 @@ export function podAgent(socket: string) {
 }
 
 type Mode = "check" | "once" | "cancel";
-type Status = "ready" | "cancelled" | "matched" | "mismatch" | "denied" | "agent-unconfirmed" | "protocol-error"
+type Status = "answered" | "ready" | "cancelled" | "matched" | "mismatch" | "denied" | "agent-unconfirmed" | "protocol-error"
   | "verified" | "auth-required" | "timeout" | "output-limit" | "invalid-agent" | "failed";
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -44,8 +44,9 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 // Advance only on the outstanding request's response. No prompt replay, even on errors.
-export function conversation(cwd: string, mode: Mode, send: (message: object) => void, pod?: PodAccess) {
-  const expectedAgent = pod ? "iris-pod" : agent.name;
+export function conversation(cwd: string, mode: Mode, send: (message: object) => void, pod?: PodAccess, edit?: string) {
+  if (edit !== undefined && (mode !== "once" || pod || !edit)) throw Error("Invalid edit session");
+  const expectedAgent = edit !== undefined ? "iris-edit" : pod ? "iris-pod" : agent.name;
   let stage = 1;
   let sessionId = "";
   let answer = "";
@@ -78,7 +79,7 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
       return;
     }
     const result = event.result;
-    if (event.id !== stage || !record(result)) return "protocol-error";
+    if (stage === 0 || event.id !== stage || !record(result)) return "protocol-error";
     if (stage === 1) {
       if (result.protocolVersion !== 1) return "protocol-error";
       stage = 2;
@@ -90,6 +91,8 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
       if (typeof result.sessionId !== "string" || !/^[a-zA-Z0-9._:-]{1,128}$/.test(result.sessionId)) return "protocol-error";
       sessionId = result.sessionId;
       if (mode === "check") return "ready";
+      // Keep real file contents out of ACP until usage and permission are rechecked.
+      if (edit !== undefined) { stage = 0; return; }
       stage = 3;
       pod?.begin(cancel);
       prompts++;
@@ -99,6 +102,7 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
     if (mode === "cancel" || cancelling) return cancelling && result.stopReason === "cancelled" ? "cancelled" : "failed";
     if (result.stopReason !== "end_turn") return "failed";
     if (pod) return pod.verified() ? "verified" : "failed";
+    if (edit !== undefined) return "answered";
     return answer === fixed || answer === fixed.slice(0, -1) ? "matched" : "mismatch";
   }
   let done: Status | undefined;
@@ -111,8 +115,16 @@ export function conversation(cwd: string, mode: Mode, send: (message: object) =>
   }
   return {
     get prompts() { return prompts; },
+    get awaitingEdit() { return stage === 0 && !done; },
+    promptEdit() {
+      if (stage !== 0 || done || !edit) throw Error("Edit unavailable");
+      stage = 3;
+      prompts++;
+      send(request(3, "session/prompt", { sessionId, prompt: [{ type: "text", text: edit }] }));
+    },
     cancel,
     get candidate() {
+      if (done === "answered") return answer;
       if (done === "matched") return answer.endsWith("\n") ? answer : answer + "\n";
     },
     receive(event: unknown) {
