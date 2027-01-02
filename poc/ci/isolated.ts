@@ -20,12 +20,7 @@ console.log(JSON.stringify([runId, inputs.map(([a, b], i) => [i, add(a, b)])]));
 `;
 
 // The separate source checker receives text only. Never link or evaluate the parsed module.
-const staticWorker = String.raw`
-import { text } from "node:stream/consumers";
-import { stripTypeScriptTypes } from "node:module";
-import { SourceTextModule } from "node:vm";
-const { source, kind, runId } = JSON.parse(await text(process.stdin));
-const content = source.replace(/\r\n/g, "\n");
+export const staticChecks = String.raw`const content = source.replace(/\r\n/g, "\n");
 const clean = source.trim().length > 0 && source.endsWith("\n") && !/[\x00\r]/.test(content)
   && !(source.includes("\r\n") && /(?<!\r)\n/.test(source))
   && !/^[ \t]*(?:<{7,}|>{7,}|={7,}|\|{7,})(?:[ \t]|$)/m.test(content);
@@ -57,7 +52,14 @@ if (code) {
 } else if (kind === "md" || kind === "txt") {
   valid = !/[\x00-\x08\x0b-\x1f\x7f]/.test(content) && (kind !== "md" || closedFences());
 }
-console.log(JSON.stringify([runId, ["text", clean], [code ? "syntax" : "document", valid]]));
+`;
+
+const staticWorker = String.raw`
+import { text } from "node:stream/consumers";
+import { stripTypeScriptTypes } from "node:module";
+import { SourceTextModule } from "node:vm";
+const { source, kind, runId } = JSON.parse(await text(process.stdin));
+${staticChecks}console.log(JSON.stringify([runId, ["text", clean], [code ? "syntax" : "document", valid]]));
 `;
 
 const baseArgs = [
