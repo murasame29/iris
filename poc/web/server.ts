@@ -11,8 +11,12 @@ import { host, localApp, port } from "./http.ts";
 import { liveSession } from "./live.ts";
 import { createSession } from "./session.ts";
 
-type Live = { persistent?: boolean; context?: string; names: string[]; kiro: boolean; signal: AbortSignal };
+type Live = { resident?: boolean; persistent?: boolean; context?: string; names: string[]; kiro: boolean; signal: AbortSignal };
 export async function withDemo(use: (origin: string) => Promise<void>, live?: Live) {
+  if (live?.resident) {
+    const { withResident } = await import("../../apps/resident/connect.ts");
+    return withResident(use, live);
+  }
   const root = "apps/web/dist";
   const index = await readFile(root + "/index.html", "utf8");
   async function serve(pool: Pool, lifetime: AbortSignal) {

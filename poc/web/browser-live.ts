@@ -6,7 +6,8 @@ import { verifyHistory } from "./browser-history.ts";
 import { withDemo } from "./server.ts";
 
 const args = process.argv.slice(2);
-const persistent = args[0] === "--persistent";
+const resident = args[0] === "--resident";
+const persistent = resident || args[0] === "--persistent";
 if (persistent) args.shift();
 const flowers = args[0] === "--context";
 if ((persistent && !flowers) || (flowers && args.splice(0, 2)[1] !== "admin@flowers")) throw Error("Expected --context admin@flowers");
@@ -167,7 +168,7 @@ await withDemo(async url => {
     throw Error("Live browser test stopped at " + stage);
   }
   finally { await browser.close(); }
-}, { persistent, context: flowers ? "admin@flowers" : undefined, names: [name], kiro, signal });
+}, { resident, persistent, context: flowers ? "admin@flowers" : undefined, names: [name], kiro, signal });
 signal.throwIfAborted();
 assert.ok(completed);
-if (persistent) await verifyHistory("admin@flowers", completed);
+if (persistent) await verifyHistory("admin@flowers", completed, resident);

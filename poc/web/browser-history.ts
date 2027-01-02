@@ -5,7 +5,7 @@ import type { ReviewRun } from "./types.ts";
 import { withDemo } from "./server.ts";
 
 // Start with a fresh database tunnel, browser and web session. Never submit a model request here.
-export async function verifyHistory(context: string, expected?: ReviewRun) {
+export async function verifyHistory(context: string, expected?: ReviewRun, resident = false) {
   if (context !== "admin@flowers") throw Error("Expected --context admin@flowers");
   const signal = AbortSignal.timeout(150_000);
   let verified = false;
@@ -67,13 +67,15 @@ export async function verifyHistory(context: string, expected?: ReviewRun) {
       console.error("History test stopped at " + stage);
       throw Error("Cannot confirm saved history");
     } finally { await browser.close(); }
-  }, { context, names: ["murasame29/iris"], kiro: false, signal, persistent: true });
+  }, { resident, context, names: ["murasame29/iris"], kiro: false, signal, persistent: true });
   signal.throwIfAborted();
   assert.ok(verified);
 }
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
+  const resident = args[0] === "--resident";
+  if (resident) args.shift();
   if (args.length !== 2 || args[0] !== "--context") throw Error("Expected --context admin@flowers");
-  await verifyHistory(args[1]);
+  await verifyHistory(args[1], undefined, resident);
 }
