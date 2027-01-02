@@ -96,23 +96,28 @@ try {
   run = { ...documentRun, goal: { ...plan, stage: "editing", turn: 2, remaining: 7 } };
   await goal.getByText("ファイルを編集中").waitFor(); // Progress arrives through normal polling.
   assert.match(await goal.innerText(), /モデル呼び出し 2\/10 回/);
-  await goal.getByText("日本語の残り 7 行").waitFor();
+  await goal.getByText("英訳の要確認箇所 7 行").waitFor();
   await goal.getByText(plan.summary, { exact: true }).waitFor();
   assert.equal(await goal.locator("li").first().isVisible(), false);
   await goal.getByText("完了条件 (2)").click();
   assert.deepEqual(await goal.locator("li").allInnerTexts(), plan.criteria);
   assert.equal(await goal.locator("a, code").count(), 0);
+  const jaPlan = { ...plan, summary: "README の本文をすべて英語に翻訳する",
+    criteria: ["見出し、本文、表、図の日本語を英訳する", "リンク先とコード例を保持する"] };
+  run = { ...run, title: "README.md の全文英訳", instruction: "README.mdに対して全行英語にして",
+    goal: { ...jaPlan, stage: "editing", turn: 3, remaining: 7 } };
+  await goal.getByText(jaPlan.summary).waitFor();
   await inspect("editing-ja");
 
   await page.getByLabel("言語", { exact: true }).selectOption("en");
   await page.setViewportSize({ width: 360, height: 800 });
-  await goal.getByText("7 lines of Japanese left").waitFor();
+  await goal.getByText("7 lines need review").waitFor();
   await goal.getByText("Acceptance criteria (2)").waitFor();
   assert.match(await warning.innerText(), /10 model calls in 240 seconds.*access.*credits/);
   run = { ...documentRun, phase: undefined, state: "failed", failure: "incomplete", endedAt: startedAt + 51_000,
     goal: { ...plan, stage: "incomplete", turn: 10, remaining: 1 } };
   await goal.getByText("Goal not met").waitFor();
-  await goal.getByText("1 line of Japanese left").waitFor();
+  await goal.getByText("1 line needs review").waitFor();
   assert.match(await page.locator(".transcript").innerText(), /could not verify all acceptance criteria/);
   assert.match(await goal.innerText(), /10\/10 model calls/);
   assert.equal(await button("Review changes").count(), 0);
@@ -121,19 +126,27 @@ try {
 
   run = { ...run, goal: undefined, harness: "ollama" };
   await page.reload();
-  await page.locator(".transcript").getByText(/Some Japanese text remains/).waitFor();
+  await page.locator(".transcript").getByText(/Translation coverage or document structure/).waitFor();
   assert.equal(await goal.count(), 0);
   assert.equal(await button("Review changes").count(), 0);
 
   run = { ...documentRun, goal: { ...plan, stage: "verifying", turn: 5, remaining: 0 } };
   await page.reload();
   await goal.getByText("Verifying").waitFor();
+  run = { ...documentRun, phase: "check", goal: { ...plan, stage: "met", turn: 5, remaining: 0 } };
+  await goal.getByText("Kiro verified · checks pending").waitFor();
+  assert.equal(await goal.getByText("Goal met").count(), 0);
+  assert.equal(await button("Review changes").count(), 0);
+  run = { ...run, state: "failed", phase: undefined, failure: "check", endedAt: startedAt + 40_000 };
+  await goal.getByText("Goal not met").waitFor();
+  assert.equal(await button("Review changes").count(), 0);
   run = { ...documentRun, state: "succeeded", phase: undefined, headSha, endedAt: startedAt + 48_000,
     patch: "diff --git a/README.md b/README.md\n@@ -1 +1 @@\n-# 概要\n+# Overview\n",
     checks: [...documentRun.checks, { ...reviewed.checks[1], tests: 2, passed: 2 }],
     goal: { ...plan, stage: "met", turn: 5, remaining: 0 } };
+  await page.reload();
   await goal.getByText("Goal met").waitFor();
-  await goal.getByText("0 lines of Japanese left").waitFor();
+  await goal.getByText("0 lines need review").waitFor();
   await button("Review changes").waitFor();
   await inspect("met-en-mobile");
   await page.getByLabel("Language", { exact: true }).selectOption("ja");

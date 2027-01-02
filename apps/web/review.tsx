@@ -65,11 +65,14 @@ function GoalProgress({ run }: { run: ReviewRun }) {
   const goal = run.goal;
   if (!goal || run.harness !== "kiro-cli") return null;
   const { summary, turn, limit, remaining, criteria } = goal;
-  const stage = run.failure === "incomplete" ? "incomplete" : goal.stage;
+  const stage = run.failure === "incomplete" ? "incomplete"
+    : goal.stage !== "met" || run.state === "succeeded" ? goal.stage
+    : run.state === "running" ? "checking" : "incomplete";
   const label = {
     planning: t("完了条件を整理中", "Planning"),
     editing: t("ファイルを編集中", "Editing"),
     verifying: t("完了条件を確認中", "Verifying"),
+    checking: t("Kiro 確認済み・検査中", "Kiro verified · checks pending"),
     met: t("目標達成", "Goal met"),
     incomplete: t("目標未達", "Goal not met"),
   }[stage];
@@ -81,8 +84,8 @@ function GoalProgress({ run }: { run: ReviewRun }) {
       <small>{t("モデル呼び出し " + turn + "/" + limit + " 回", turn + "/" + limit + " model calls")}</small>
     </div>
     {typeof summary === "string" && summary && <bdi dir="auto">{summary}</bdi>}
-    {remaining !== undefined && <small className="goal-remaining">{t("日本語の残り " + remaining + " 行",
-      remaining === 1 ? "1 line of Japanese left" : remaining + " lines of Japanese left")}</small>}
+    {remaining !== undefined && <small className="goal-remaining">{t("英訳の要確認箇所 " + remaining + " 行",
+      remaining === 1 ? "1 line needs review" : remaining + " lines need review")}</small>}
     {!!criteria?.length && <details>
       <summary>{t("完了条件", "Acceptance criteria")} ({criteria.length})<ChevronDown /></summary>
       <ul>{criteria.map((item, i) => <li key={i}><bdi dir="auto">{item}</bdi></li>)}</ul>
@@ -116,10 +119,10 @@ function LiveMessage({ run }: { run: ReviewRun }) {
   if (run.state === "failed") {
     switch (run.failure) {
       case "incomplete": return run.harness === "ollama"
-        ? t("日本語が残っているため、英訳を完了できませんでした。範囲を絞って再実行してください。",
-          "Some Japanese text remains. Try translating a smaller section at a time.")
-        : t("時間と呼び出し回数の上限内に、すべての完了条件を満たしたと確認できませんでした。依頼の範囲を絞って再実行してください。",
-          "Kiro could not verify all acceptance criteria within the time and call limits. Try again with a narrower task.");
+        ? t("英訳の抜けや元の文書構造を確認できませんでした。Kiro CLI では不十分な箇所を再編集できます。",
+          "Translation coverage or document structure could not be verified. Kiro CLI can refine incomplete edits.")
+        : t("すべての完了条件を満たしたと確認できなかったため、途中の変更は保存していません。",
+          "Kiro could not verify all acceptance criteria. No partial changes were saved.");
       case "sensitive": return t("元ファイルまたは修正案に認証情報らしき文字列があり、処理を停止しました。",
         "Stopped because the source or proposed edit may contain credentials.");
       case "access": return t("GitHub の権限またはベース SHA を確認できません。アカウントとブランチを確認してください。",
