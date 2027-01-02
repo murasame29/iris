@@ -30,6 +30,7 @@ export async function withTestDatabase<T>(
       await setup.query(await readFile(new URL("./005_live_edits.sql", import.meta.url), "utf8"));
       await setup.query(await readFile(new URL("./006_live_inputs.sql", import.meta.url), "utf8"));
       await setup.query(await readFile(new URL("./007_sandbox_runs.sql", import.meta.url), "utf8"));
+      await setup.query(await readFile(new URL("./008_publications.sql", import.meta.url), "utf8"));
       return await test(setup, connect);
     } finally {
       await setup.query("DROP SCHEMA " + schema + " CASCADE");

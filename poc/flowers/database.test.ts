@@ -81,7 +81,7 @@ function fake(t: TestContext, expected = password) {
     const client = {
       async query(sql: string) {
         if (sql === "COMMIT") state.committed = true;
-        if (sql.startsWith("SELECT relname FROM pg_class")) return { rows: [], rowCount: 7 };
+        if (sql.startsWith("SELECT relname FROM pg_class")) return { rows: [], rowCount: 8 };
         return { rows: [], rowCount: state.privileged ? 0 : 1 };
       },
       release() {},
@@ -272,7 +272,17 @@ test("PostgreSQL serializes upgrades, preserves rows and rejects unknown history
         assert.equal((await other.query(`SELECT owner_id FROM ${schema}.iris_tasks`)).rows[0].owner_id, "owner");
         const ledger = schema + ".iris_migrations";
         const { rows } = await pool.query("SELECT version FROM " + ledger + " ORDER BY version");
-        assert.ok(rows.length >= 7);
+        assert.ok(rows.length >= 8);
+        // Simulate upgrading a populated v7 database, then verify the new table is tracked.
+        await pool.query(`DROP TABLE ${schema}.iris_publications`);
+        await pool.query("DELETE FROM " + ledger + " WHERE version = 8");
+        await Promise.all([migrateDatabase(pool, schema), migrateDatabase(other, schema)]);
+        assert.equal((await other.query(`SELECT run_id FROM ${schema}.iris_publications LIMIT 0`)).rowCount, 0);
+        assert.equal((await pool.query("SELECT name FROM " + ledger + " WHERE version = 8")).rows[0].name, "008_publications.sql");
+        assert.equal((await other.query(`SELECT owner_id FROM ${schema}.iris_tasks`)).rows[0].owner_id, "owner");
+        await pool.query(`ALTER TABLE ${schema}.iris_publications RENAME TO missing`);
+        await assert.rejects(migrateDatabase(other, schema), /migration failed/);
+        await pool.query(`ALTER TABLE ${schema}.missing RENAME TO iris_publications`);
         assert.equal((await other.query(`SELECT run_id FROM ${schema}.iris_sandbox_runs LIMIT 0`)).rowCount, 0);
         assert.deepEqual(rows.map(r => r.version), rows.map((_, i) => i + 1));
         await pool.query(`ALTER TABLE ${schema}.iris_sandbox_runs RENAME TO missing`);

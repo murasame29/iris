@@ -6,6 +6,7 @@ import { Pool } from "pg";
 const migrations = [
   "001_tasks.sql", "002_run_requests.sql", "003_draft_approvals.sql",
   "004_reviews.sql", "005_live_edits.sql", "006_live_inputs.sql", "007_sandbox_runs.sql",
+  "008_publications.sql",
 ];
 
 function requireValid(value: unknown): asserts value {
@@ -61,7 +62,7 @@ export async function migrateDatabase(pool: Pool, schema = "iris", signal?: Abor
     }
     // A valid ledger must not conceal missing tables or a relation owned by another role.
     const tables = ["iris_tasks", "iris_runs", "iris_attempts", "iris_draft_approvals", "iris_reviews",
-      "iris_live_inputs", "iris_sandbox_runs"];
+      "iris_live_inputs", "iris_sandbox_runs", "iris_publications"];
     const found = await client.query(`SELECT relname FROM pg_class WHERE relnamespace = $1::regnamespace
       AND relname::text = ANY($2::text[]) AND relkind = 'r' AND relowner = current_user::regrole`, [schema, tables]);
     requireValid(found.rowCount === tables.length);

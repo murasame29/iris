@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import type { Pool } from "pg";
+import { publicationStore } from "../../packages/internal-git/publications.ts";
+import { approvedRefs } from "../../packages/internal-git/submission.ts";
 import { reviewStore } from "../../packages/internal-git/review.ts";
 import type { Repository } from "../../packages/repositories/github.ts";
 import { taskStore } from "../../packages/tasks/store.ts";
@@ -30,15 +32,17 @@ async function save(pool: Pool, n: number, parent?: Prior, target = repo) {
   assert.ok(await store.propose(base, () => true));
   assert.ok(await store.claim(final));
   assert.ok(await store.finish(final, "succeeded"));
-  const before = randomUUID(), after = randomUUID(), workflowSha = "d".repeat(40);
+  const before = randomUUID(), after = randomUUID(), jobId = randomUUID(), workflowSha = "d".repeat(40);
   assert.ok(await reviewStore(pool).record({ ...final, patch, baseSha, ci: {
-    sha, runId: after, jobId: randomUUID(), workflowSha, tests: 4, passed: 4, conclusion: "success", exit: 0,
+    sha, runId: after, jobId, workflowSha, tests: 4, passed: 4, conclusion: "success", exit: 0,
   } }));
   await pool.query(
     `INSERT INTO iris_sandbox_runs (run_id,input_sha,sha,baseline_uid,editor_uid,ci_run_id,workflow_sha,tests,before_passed)
      VALUES ($1,$2,$3,$4,$5,$6,$7,4,$8)`,
     [ref.runId, parent?.sha ?? baseSha, sha, before, randomUUID(), after, workflowSha, parent ? 4 : 2]);
-  return { ...ref, sha, before, after };
+  const draft = { ...final, baseSha, repoId: target.id, repo: target.name, branch: target.branch,
+    ciRunId: after, ciJobId: jobId, workflowSha, tests: 4 };
+  return { ...ref, sha, before, after, draft };
 }
 
 test("empty or mixed-owner catalogs do not issue a history query", async () => {
@@ -111,5 +115,34 @@ test("the limit counts the newest twenty eligible Runs only", integration, async
     await save(pool, 22, undefined, { ...repo, ownerId: "99" });
     await save(pool, 23, undefined, { ...repo, id: 8, name: "lab/other" });
     assert.deepEqual((await history(pool, [repo])).map(r => r.id), ids.slice(0, 20));
+  });
+});
+
+test("interrupted publication remains visible without granting local approval or retry", integration, async () => {
+  await withTestDatabase(async (pool, connect) => {
+    const { draft } = await save(pool, 1);
+    const { head } = approvedRefs(draft);
+    await pool.query(
+      `INSERT INTO iris_draft_approvals
+       (id,owner_id,task_id,run_id,attempt,base_sha,sha,repo_id,repo,branch,ci_run_id,ci_job_id,workflow_sha,tests,state)
+       SELECT 'publish-' || v.run_id,v.owner_id,v.task_id,v.run_id,v.attempt,v.base_sha,v.sha,i.repo_id,i.repo,i.branch,
+              v.ci_run_id,v.ci_job_id,v.workflow_sha,v.tests,'consumed'
+       FROM iris_reviews v JOIN iris_live_inputs i USING (run_id)`);
+    assert.ok(await publicationStore(pool).reserve(draft));
+    const reader = connect();
+    try {
+      const [archived] = await history(reader, [repo]);
+      assert.deepEqual(archived.publication, { status: "pending", head });
+      assert.ok(archived.readOnly && archived.archived && !archived.approved);
+      assert.equal(await publicationStore(reader).reserve(draft), false);
+      const created = { status: "created", head, number: 99 } as const;
+      assert.ok(await publicationStore(pool).finish(draft, created));
+      const [finished] = await history(reader, [repo]);
+      assert.deepEqual(finished.publication, created);
+      assert.equal(finished.approved, false);
+      assert.deepEqual(await history(reader, [{ ...repo, ownerId: "99" }]), []);
+      await pool.query("UPDATE iris_publications SET head = 'iris/' || repeat('0', 64)");
+      assert.equal((await history(reader, [repo]))[0].publication, undefined);
+    } finally { await reader.end(); }
   });
 });

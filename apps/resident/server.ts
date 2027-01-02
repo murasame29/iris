@@ -73,7 +73,7 @@ async function main() {
   pg.on("connect", client => client.on("error", halt));
   const local = createServer(bridge.attach);
   const app = residentApp(bridge.active, async () => {
-    const result = await pg.query("SELECT 1 FROM iris_migrations WHERE version = 7");
+    const result = await pg.query("SELECT 1 FROM iris_migrations WHERE version = 8");
     return result.rowCount === 1 && local.listening;
   }, index);
   const web = createAdaptorServer({ fetch: app.fetch, overrideGlobalObjects: false });

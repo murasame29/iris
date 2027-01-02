@@ -1,12 +1,14 @@
 import type { Pool } from "pg";
+import { publicationResult, type PublicationRow } from "../../packages/internal-git/publications.ts";
+import { approvedRefs } from "../../packages/internal-git/submission.ts";
 import type { Repository } from "../../packages/repositories/github.ts";
 import type { ReviewRun } from "../web/types.ts";
 
-type Saved = {
+type Saved = PublicationRow & {
   id: string; task_id: string; harness: "ollama" | "kiro-cli"; instruction: string; initial: string;
   repo_id: number; repo: string; branch: string; path: string; base_sha: string; parent_sha: string | null;
   input_sha: string; sha: string; patch: string; baseline_uid: string; ci_run_id: string;
-  tests: number; before_passed: number; approved: boolean; started: Date; ended: Date;
+  ci_job_id: string; workflow_sha: string; tests: number; before_passed: number; approved: boolean; started: Date; ended: Date;
 };
 
 // The caller rechecks catalog.current before disclosing these snapshots. No workspace is reopened.
@@ -20,7 +22,8 @@ export async function history(pool: Pool, repos: Repository[]): Promise<ReviewRu
          ORDER BY r.created_at, r.id) AS initial,
        i.repo_id::float8 AS repo_id, i.repo, i.branch, i.path, i.base_sha, i.parent_sha,
        s.input_sha, s.baseline_uid, s.before_passed, s.tests::int AS tests, v.sha, v.ci_run_id, v.patch,
-       coalesce(approval.consumed, false) AS approved
+       v.ci_job_id, v.workflow_sha, coalesce(approval.local_approval, false) AS approved,
+       p.status, p.head, p.pull_number::float8 AS pull_number
      FROM iris_tasks t
      JOIN iris_runs r ON r.task_id = t.id
      JOIN iris_live_inputs i ON (i.run_id, i.task_id, i.base_sha) = (r.id, t.id, r.base_sha)
@@ -30,13 +33,14 @@ export async function history(pool: Pool, repos: Repository[]): Promise<ReviewRu
        = (v.run_id, v.sha, v.ci_run_id, v.workflow_sha, v.tests)
        AND s.input_sha = coalesce(i.parent_sha, i.base_sha)
      LEFT JOIN LATERAL (
-       SELECT true AS consumed FROM iris_draft_approvals a
-       WHERE a.state = 'consumed' AND (a.run_id, a.task_id, a.owner_id, a.base_sha, a.attempt, a.sha)
+       SELECT bool_or(a.id = r.id) AS local_approval, bool_or(a.id = 'publish-' || r.id) AS publication
+       FROM iris_draft_approvals a
+       WHERE a.id IN (r.id, 'publish-' || r.id) AND a.state = 'consumed' AND (a.run_id, a.task_id, a.owner_id, a.base_sha, a.attempt, a.sha)
          = (r.id, t.id, t.owner_id, i.base_sha, v.attempt, v.sha)
          AND (a.repo_id, a.repo, a.branch) = (i.repo_id, i.repo, i.branch)
          AND (a.ci_run_id, a.ci_job_id, a.workflow_sha, a.tests) = (v.ci_run_id, v.ci_job_id, v.workflow_sha, v.tests)
-       LIMIT 1
      ) approval ON true
+     LEFT JOIN iris_publications p ON p.run_id = r.id AND approval.publication
      WHERE t.owner_id = $1 AND r.state = 'succeeded' AND r.attempt = 1 AND r.harness IN ('ollama', 'kiro-cli')
        AND r.instruction IS NOT NULL AND right(v.patch, 1) = chr(10)
        AND starts_with(v.patch, 'diff --git a/' || i.path || ' b/' || i.path || chr(10))
@@ -53,6 +57,11 @@ export async function history(pool: Pool, repos: Repository[]): Promise<ReviewRu
     repository: { id: row.repo_id, name: row.repo, branch: row.branch, path: row.path },
     baseSha: row.base_sha, headSha: row.sha, patch: row.patch,
     ...(row.parent_sha && { continuedFrom: row.parent_sha }),
+    ...(row.status && { publication: publicationResult(approvedRefs({
+      ownerId: owner, taskId: row.task_id, runId: row.id, attempt: 1, sha: row.sha,
+      repoId: row.repo_id, repo: row.repo, branch: row.branch, baseSha: row.base_sha,
+      ciRunId: row.ci_run_id, ciJobId: row.ci_job_id, workflowSha: row.workflow_sha, tests: row.tests,
+    }).head, row) }),
     startedAt: row.started.getTime(), endedAt: row.ended.getTime(),
     checks: [
       { sha: row.input_sha, runId: row.baseline_uid, tests: row.tests, passed: row.before_passed,

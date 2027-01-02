@@ -1,3 +1,4 @@
+import type { Publication } from "../../packages/internal-git/publications.ts";
 import type { HarnessId } from "../../packages/harness/index.ts";
 
 export type Start = {
@@ -9,6 +10,8 @@ export type Start = {
 
 export type ReviewRun = {
   archived?: true;
+  publishHead?: string;
+  publication?: Publication;
   persistent?: true;
   runtime?: "flowers";
   continuedFrom?: string;
@@ -34,7 +37,11 @@ export type ReviewRun = {
 };
 
 export type LiveRepo = { id: number; name: string; branch: string; sha: string; files: string[] };
-export type LiveConfig = { mode: "github"; persistent?: true; runtime?: "flowers"; repositories: LiveRepo[]; models: ("ollama" | "kiro-cli")[] };
+export type PublishRequest = {
+  action: "publish-draft"; repoId: number; repo: string; branch: string;
+  baseSha: string; headSha: string; ciRunId: string; head: string;
+};
+export type LiveConfig = { mode: "github"; allowDraftPR?: true; persistent?: true; runtime?: "flowers"; repositories: LiveRepo[]; models: ("ollama" | "kiro-cli")[] };
 export type Config = { mode: "fixture" } | LiveConfig;
 export type LiveTarget = { repoId: number; baseSha: string; path: string };
 export type LiveStart = LiveTarget & {
