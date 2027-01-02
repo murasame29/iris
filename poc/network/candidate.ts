@@ -38,27 +38,31 @@ export function pod(namespace: string, host: string, name: Peer, first?: { block
   const role = run ? "run" : name;
   return {
     apiVersion: "v1", kind: "Pod", metadata: { namespace, name, labels: { role } },
-    spec: {
-      nodeSelector: { "kubernetes.io/hostname": host },
-      automountServiceAccountToken: false, enableServiceLinks: false, restartPolicy: "Never",
-      activeDeadlineSeconds: 300, terminationGracePeriodSeconds: 1,
-      securityContext: {
-        runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001,
-        seccompProfile: { type: "RuntimeDefault" },
-      },
-      containers: [{
-        name: "probe", image, imagePullPolicy: "IfNotPresent", command: serverCommand(name, first),
-        securityContext: {
-          allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] },
-        },
-        resources: {
-          requests: { cpu: "25m", memory: "32Mi" },
-          limits: { cpu: "250m", memory: "96Mi", "ephemeral-storage": "16Mi" },
-        },
-        ...(run && { volumeMounts: [{ name: "work", mountPath: "/work" }] }),
-      }],
-      ...(run && { volumes: [{ name: "work", emptyDir: { medium: "Memory", sizeLimit: "1Mi" } }] }),
+    spec: restrictedSpec(host, serverCommand(name, first), run),
+  };
+}
+
+export function restrictedSpec(host: string, command: string[], run: boolean) {
+  return {
+    nodeSelector: { "kubernetes.io/hostname": host },
+    automountServiceAccountToken: false, enableServiceLinks: false, restartPolicy: "Never",
+    activeDeadlineSeconds: 300, terminationGracePeriodSeconds: 1,
+    securityContext: {
+      runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001,
+      seccompProfile: { type: "RuntimeDefault" },
     },
+    containers: [{
+      name: "probe", image, imagePullPolicy: "IfNotPresent", command,
+      securityContext: {
+        allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] },
+      },
+      resources: {
+        requests: { cpu: "25m", memory: "32Mi" },
+        limits: { cpu: "250m", memory: "96Mi", "ephemeral-storage": "16Mi" },
+      },
+      ...(run && { volumeMounts: [{ name: "work", mountPath: "/work" }] }),
+    }],
+    ...(run && { volumes: [{ name: "work", emptyDir: { medium: "Memory", sizeLimit: "1Mi" } }] }),
   };
 }
 
