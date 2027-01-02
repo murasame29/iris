@@ -49,7 +49,7 @@ function LiveMessage({ run }: { run: ReviewRun }) {
   const model = harnesses[run.harness];
   if (run.state === "running") {
     switch (run.phase) {
-      case "fetch": return t("GitHub の権限と元ファイルを確認中…", "Checking GitHub access and the original file…");
+      case "fetch": return t("GitHub の権限と編集対象を確認中…", "Checking GitHub access and the selected file…");
       case "model": return t(model + " で編集中…", "Editing with " + model + "…");
       case "check": return t("静的検査を実行中…", "Running static checks…");
       case "review": return t("差分を確認中…", "Verifying the diff…");
@@ -236,8 +236,10 @@ export function Conversation({ run, first, latest, inspect }: {
     <article>
       <header><img width="23" src="/assets/iris.svg" alt="" /><strong>Iris</strong><span>{harnesses[run.harness]}</span></header>
       {repo ? <p>
-        {first ? t("編集対象", "Editing target") : t("元の SHA から再実行", "Restarting from the original SHA")}
-        {" · "}<code className="target-path">{repo.path}</code> <code>{short(run.baseSha)}</code>
+        {run.continuedFrom ? t("前回の変更に追加", "Continuing from the last edit") :
+          first ? t("編集対象", "Editing target") : t("元の SHA から再実行", "Restarting from the original SHA")}
+        {" · "}<code className="target-path">{repo.path}</code>{" "}
+        <code title={run.continuedFrom ?? run.baseSha}>{short(run.continuedFrom ?? run.baseSha)}</code>
       </p> : <p>{t("隔離環境で ", "Testing ")}<code>add.js</code>
         {t(" の不具合を再現します。", " in isolation to reproduce the bug.")}</p>}
       <ol>{steps.map((step, i) => <li key={i}>{step}</li>)}
@@ -250,7 +252,9 @@ export function Conversation({ run, first, latest, inspect }: {
         <p>{t("加算関数が引き算をしていたため、", "The function was subtracting. I changed ")}
           <code>a - b</code>{t(" を ", " to ")}<code>a + b</code>
           {t(" に変更しました。テストは " + last.tests + " 件すべて成功しました。", last.tests === 2 ? ". Both tests passed." : ". All " + last.tests + " tests passed.")}</p>}
-        {!latest && !run.approved && <p className="subtle">{t("承認できるのは最新の実行だけです。", "Only the latest run can be approved.")}</p>}
+        {run.readOnly ? <p className="subtle">{t("書き込み権限がないため、ローカルで承認できません。差分の確認と下書きのコピーは可能です。",
+          "Without write access you can review the diff and copy the draft, but cannot approve it locally.")}</p> :
+          !latest && !run.approved && <p className="subtle">{t("承認できるのは最新の実行だけです。", "Only the latest run can be approved.")}</p>}
         {run.approved && <p className="plus"><ClipboardCheck />{t("ローカルで承認しました。", "Approved locally.")}</p>}
       </> : repo && run.state !== "running" ? <p><LiveMessage run={run} /></p> :
         run.state === "failed" ? <p>{t("検証を完了できませんでした。Docker の状態を確認してください。",

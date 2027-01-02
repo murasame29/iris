@@ -5,8 +5,11 @@ import type { ReviewRun } from "./types.ts";
 import { withDemo } from "./server.ts";
 
 const args = process.argv.slice(2);
-if (args.length && (args.length !== 1 || args[0] !== "--kiro-included-credits")) throw Error("Invalid options");
-const kiro = args.length === 1;
+if (new Set(args).size !== args.length || args.some(arg => !["--kiro-included-credits", "--follow-up"].includes(arg))) {
+  throw Error("Invalid options");
+}
+const kiro = args.includes("--kiro-included-credits");
+const follow = args.includes("--follow-up");
 const harness = kiro ? "kiro-cli" : "ollama";
 const name = "murasame29/iris";
 const path = kiro ? "packages/harness/README.md" : "fixtures/add/add.js";
@@ -15,7 +18,7 @@ const after = kiro ? "# ハーネスの共通実行インターフェース" : "
 const instruction = kiro ? "見出しの「" + before + "」を「" + after + "」に置き換えてください。変更はこの一箇所だけにしてください。"
   : 'Fix the add function. Replace "a - b" with "a + b" and change nothing else.';
 
-// One opt-in request. Never log the launch capability, raw instructions, model response or a failed page.
+// One opt-in request per explicit step. Never log the launch capability, raw instructions, model response or a failed page.
 await withDemo(async url => {
   const browser = await chromium.launch();
   let stage = "launch";
@@ -49,36 +52,63 @@ await withDemo(async url => {
     await label("依頼内容").fill(instruction);
     await fits();
     await capture("start-ja");
-    stage = "submit";
-    const finished = page.waitForResponse(async res => {
-      if (res.url() !== origin + "/api/runs" || res.request().method() !== "GET") return false;
-      if (!res.ok()) return true;
-      const runs = await res.json() as ReviewRun[];
-      return !!runs[0] && runs[0].state !== "running";
-    }, { timeout: 300_000 });
-    void finished.catch(() => {});
-    const submitted = page.waitForResponse(res => res.url() === origin + "/api/runs" && res.request().method() === "POST");
-    await button("タスクを開始").click();
-    assert.equal((await submitted).status(), 201);
-    stage = "execution";
-    const response = await finished;
-    assert.equal(response.status(), 200);
-    const [run] = await response.json() as ReviewRun[];
-    if (run.failure) stage = run.failure;
-    assert.equal(run.state, "succeeded");
-    assert.equal(run.harness, harness);
-    assert.equal(run.repository?.name, name);
-    assert.equal(run.repository?.path, path);
-    assert.equal(run.checks.length, 1);
-    const [check] = run.checks;
-    assert.ok(run.headSha && run.headSha !== run.baseSha && check.success && check.sha === run.headSha
-      && check.tests === 2 && check.passed === 2);
-    stage = "diff";
-    await page.locator(".real-file").waitFor();
-    assert.deepEqual(await page.locator(".line.removed pre").allTextContents(), [before]);
-    assert.deepEqual(await page.locator(".line.added pre").allTextContents(), [after]);
-    await fits();
+    async function edit(expected: string, parent?: ReviewRun) {
+      stage = parent ? "follow-up" : "submit";
+      const finished = page.waitForResponse(async res => {
+        if (res.url() !== origin + "/api/runs" || res.request().method() !== "GET") return false;
+        if (!res.ok()) return true;
+        const runs = await res.json() as ReviewRun[];
+        return !!runs[0] && runs[0].id !== parent?.id && runs[0].state !== "running";
+      }, { timeout: 300_000 });
+      void finished.catch(() => {});
+      const submitted = page.waitForResponse(res => res.url() === origin + "/api/runs" && res.request().method() === "POST");
+      void submitted.catch(() => {});
+      await button(parent ? "再実行" : "タスクを開始").click();
+      const submittedResponse = await submitted;
+      assert.equal(submittedResponse.status(), 201);
+      assert.equal(submittedResponse.request().postDataJSON().parentSha, parent?.headSha);
+      stage = "execution";
+      const response = await finished;
+      assert.equal(response.status(), 200);
+      const [run] = await response.json() as ReviewRun[];
+      if (run.failure) stage = run.failure;
+      assert.equal(run.state, "succeeded");
+      assert.equal(run.harness, harness);
+      assert.equal(run.repository?.name, name);
+      assert.equal(run.repository?.path, path);
+      assert.equal(run.continuedFrom, parent?.headSha);
+      if (parent) {
+        assert.equal(run.taskId, parent.taskId);
+        assert.equal(run.baseSha, parent.baseSha);
+        assert.notEqual(run.headSha, parent.headSha);
+      }
+      assert.equal(run.checks.length, 1);
+      const [check] = run.checks;
+      assert.ok(run.headSha && run.headSha !== run.baseSha && check.success && check.sha === run.headSha
+        && check.tests === 2 && check.passed === 2);
+      stage = "diff";
+      await page.locator(".range code").filter({ hasText: run.headSha.slice(0, 7) }).waitFor();
+      assert.deepEqual(await page.locator(".line.removed pre").allTextContents(), [before]);
+      assert.deepEqual(await page.locator(".line.added pre").allTextContents(), [expected]);
+      await fits();
+      return run;
+    }
+    let run = await edit(after);
     await capture("diff-ja");
+    stage = "reload";
+    await page.reload();
+    await page.locator(".real-file").waitFor();
+    assert.equal(await label("編集の開始点").inputValue(), "previous");
+    await label("編集の開始点").selectOption("base");
+    await label("編集の開始点").selectOption("previous");
+    if (follow) {
+      const expected = kiro ? after + "（Iris）" : "  return (a + b);";
+      await label("追加指示").fill(kiro ? "前回変更した冒頭の見出しの末尾だけに「（Iris）」を追記してください。"
+        : 'Put parentheses around the addition. Replace "a + b" with "(a + b)" exactly once.');
+      run = await edit(expected, run);
+      await capture("continued-ja");
+    }
+    const [check] = run.checks;
     await label("言語").selectOption("en");
     await page.getByText("Static checks passed", { exact: true }).first().waitFor();
     await page.locator(".tabs button").nth(1).click();
@@ -91,16 +121,17 @@ await withDemo(async url => {
     stage = "review";
     await button("Review changes").click();
     await page.locator("dialog summary").click();
-    assert.deepEqual(await page.locator("dialog dd").allTextContents(), [run.baseSha, run.headSha, check.runId]);
+    assert.deepEqual(await page.locator("dialog dd").allTextContents(), [run.baseSha, ...(run.continuedFrom ? [run.continuedFrom] : []), run.headSha, check.runId]);
     // This smoke test never calls a remote write API. Approval is local to the disposable database.
     const approve = button("Approve locally");
-    if (await approve.isEnabled()) {
+    assert.equal(await approve.isEnabled(), !run.readOnly);
+    if (!run.readOnly) {
       await approve.click();
       await button("View approval").waitFor({ timeout: 90_000 });
     }
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ harness, path, base: run.baseSha, revision: run.headSha, check: check.runId,
+    console.log(JSON.stringify({ harness, path, base: run.baseSha, parent: run.continuedFrom, revision: run.headSha, check: check.runId,
       passed: check.passed, localApproval: await button("View approval").isVisible() }));
   } catch { throw Error("Live browser test stopped at " + stage); }
   finally { await browser.close(); }
-}, { names: [name], kiro, signal: AbortSignal.timeout(420_000) });
+}, { names: [name], kiro, signal: AbortSignal.timeout(follow ? 680_000 : 420_000) });

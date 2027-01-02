@@ -14,12 +14,14 @@ type Viewer = {
 type Service = Viewer & { start(input: Start): Promise<string | undefined> };
 export type LiveService = Viewer & {
   config: LiveConfig;
+  getConfig(signal: AbortSignal): Promise<LiveConfig | undefined>;
   start(input: LiveStart): Promise<string | undefined>;
 };
 
 export const port = 4317;
 export const host = "127.0.0.1:" + port;
 const key = "iris_local";
+const tabHeader = "X-Iris-Session";
 const identifier = (s: unknown): s is string => typeof s === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(s);
 
 function input(data: Record<string, unknown>): Start | undefined {
@@ -31,22 +33,26 @@ function input(data: Record<string, unknown>): Start | undefined {
 }
 
 function liveInput(data: Record<string, unknown>): LiveStart | undefined {
-  const { repoId, baseSha, path, taskId, ...request } = data;
+  const { repoId, baseSha, path, taskId, parentSha, ...request } = data;
   if (!isHarnessRequest(request) || (request.harness !== "kiro-cli" && request.harness !== "ollama")
       || (taskId !== undefined && !identifier(taskId)) || typeof repoId !== "number" || !Number.isSafeInteger(repoId)
       || repoId <= 0 || typeof baseSha !== "string" || !/^[0-9a-f]{40}$/.test(baseSha)
+      || (parentSha !== undefined && (taskId === undefined || typeof parentSha !== "string"
+        || !/^[0-9a-f]{40}$/.test(parentSha) || parentSha === baseSha || /^0+$/.test(parentSha)))
       || typeof path !== "string" || !path || path.length > 240) return;
-  return { harness: request.harness, instruction: request.instruction, repoId, path, baseSha, taskId };
+  return { harness: request.harness, instruction: request.instruction, repoId, path, baseSha, taskId,
+    ...(parentSha !== undefined && { parentSha }) };
 }
 
-// Live mode requires the random launch capability even on loopback. It is sent
-// in the URL fragment, cleared by the client and exchanged once for an HTTP-only cookie.
+// Cookies on 127.0.0.1 are shared across ports. Exchange the launch capability once
+// for both an HttpOnly cookie and an independent value held by the browser tab.
 export function localApp(service: Service | LiveService, index: string, launch?: string) {
   if ("config" in service ? !launch || !/^[a-f0-9]{64}$/.test(launch) : launch !== undefined) {
     throw Error("Invalid session configuration");
   }
   const app = new Hono();
   const secret = randomBytes(32).toString("hex");
+  const tab = "config" in service ? randomBytes(32).toString("hex") : undefined;
   app.onError((_e, c) => c.json({ error: "unavailable" }, 503));
   app.use("*", async (c, next) => {
     const origin = c.req.header("Origin");
@@ -65,18 +71,25 @@ export function localApp(service: Service | LiveService, index: string, launch?:
   });
   app.post("/api/session", c => {
     const header = c.req.header("Authorization");
-    if (!launch || !header || !/^Bearer [a-f0-9]{64}$/.test(header)
+    if (!launch || !tab || !header || !/^Bearer [a-f0-9]{64}$/.test(header)
         || !timingSafeEqual(Buffer.from(header.slice(7)), Buffer.from(launch))) return c.body(null, 403);
     launch = undefined;
+    c.header(tabHeader, tab);
     setCookie(c, key, secret, { path: "/api", httpOnly: true, sameSite: "Strict" });
     return c.body(null, 204);
   });
   app.use("/api/*", async (c, next) => {
-    if (getCookie(c, key) !== secret) return c.body(null, 403);
+    const value = c.req.header(tabHeader);
+    if (getCookie(c, key) !== secret || (tab && (!value || !/^[a-f0-9]{64}$/.test(value)
+        || !timingSafeEqual(Buffer.from(value), Buffer.from(tab))))) return c.body(null, 403);
     await next();
   });
   // Only the local viewer can read the session's original instructions.
-  app.get("/api/config", c => c.json("config" in service ? service.config : { mode: "fixture" }));
+  app.get("/api/config", async c => {
+    if (!("config" in service)) return c.json({ mode: "fixture" });
+    const config = await service.getConfig(c.req.raw.signal);
+    return config ? c.json(config) : c.body(null, 403);
+  });
   app.get("/api/runs", async c => {
     const runs = await service.list(c.req.raw.signal);
     return runs ? c.json(runs) : c.body(null, 403);

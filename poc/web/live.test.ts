@@ -5,33 +5,37 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Driver } from "../../packages/harness/index.ts";
 import type { Repository } from "../../packages/repositories/github.ts";
 import { withTestDatabase } from "../../packages/tasks/test-database.ts";
+import { CleanupError } from "../ci/isolated.ts";
 import { liveSession } from "./live.ts";
 import type { LiveStart } from "./types.ts";
 
 const integration = { skip: !process.env.IRIS_TEST_DATABASE_URL && "set IRIS_TEST_DATABASE_URL" };
 const signal = new AbortController().signal;
 const repo: Repository = { id: 7, name: "lab/public", branch: "main", sha: "a".repeat(40), ownerId: "42", canPush: true };
-const repos = [repo, { ...repo, id: 8, name: "lab/other" }];
+const repos = [repo, { ...repo, id: 8, name: "lab/other", canPush: false }];
 const names = repos.map(r => r.name);
 const files = ["docs/intro.md", "README.md"];
+const original = "# Before\n";
 const input: LiveStart = { repoId: repo.id, baseSha: repo.sha, path: files[0], harness: "ollama", instruction: "見出しを変更" };
 type Session = Awaited<ReturnType<typeof liveSession>>;
 type Dependencies = NonNullable<Parameters<typeof liveSession>[4]>;
 
 // Substitute every external boundary. Task transitions, evidence and approvals use real PostgreSQL.
 function simulate() {
-  const state = { access: true, fault: "", editors: [] as string[], checks: 0, open: 0, interrupted: false };
-  const original = "# Before\n";
+  const state = { access: true, fault: "", editors: [] as string[], sources: [] as string[], checks: 0,
+    parents: [] as string[], open: 0, interrupted: false, resume: Promise.withResolvers<void>() };
   let revision = 0;
   const editor = (billing: Driver["billing"]): Dependencies["kiro"] => (file, authorize) => ({
     billing,
     async run(request) {
       if (!await authorize(request.signal) || request.signal.aborted) throw Error("private diagnostic");
       assert.equal(file.path, input.path);
-      assert.equal(file.source, original);
+      state.sources.push(file.source);
       state.editors.push(request.harness);
       if (state.fault === "model") throw Error("private diagnostic");
-      return { kind: "replacement", text: "# " + request.instruction + "\n" };
+      if (state.fault === "pause-model") await state.resume.promise;
+      const prefix = file.source === original ? "# " : file.source.trimEnd() + " / ";
+      return { kind: "replacement", text: prefix + request.instruction + "\n" };
     },
   });
   const deps: Dependencies = {
@@ -54,6 +58,7 @@ function simulate() {
         },
         commit(parent, name, candidate) {
           assert.ok(!closed && parent === head && files.includes(name) && candidate !== text);
+          state.parents.push(parent);
           path = name;
           text = candidate;
           head = (++revision).toString(16).padStart(40, "0");
@@ -71,9 +76,12 @@ function simulate() {
       assert.equal(path, input.path);
       assert.notEqual(source, original);
       state.checks++;
-      if (state.fault === "wait") {
+      if (state.fault === "pause-check") await state.resume.promise;
+      if (state.fault === "wait" || state.fault === "cleanup") {
         try { await delay(10_000, undefined, { signal: s }); }
-        finally { state.interrupted = s.aborted; }
+        catch {
+          if (state.fault === "cleanup") throw new CleanupError("private diagnostic");
+        } finally { state.interrupted = s.aborted; }
         throw Error("private diagnostic");
       }
       const ok = state.fault !== "check";
@@ -107,6 +115,8 @@ test("live starts serialize, pin the target across retries and approve only the 
       assert.equal(duplicate, undefined);
       const first = await finished(session, id);
       assert.equal(first.state, "succeeded");
+      assert.equal(first.readOnly, undefined);
+      assert.equal(first.continuedFrom, undefined);
       assert.deepEqual(first.repository, { id: repo.id, name: repo.name, branch: repo.branch, path: input.path });
       assert.match(first.patch!, /\+# 見出しを変更\n/);
       assert.equal(await session.cancel(id), false);
@@ -122,6 +132,11 @@ test("live starts serialize, pin the target across retries and approve only the 
       assert.equal(latest.state, "succeeded");
       assert.equal(latest.baseSha, input.baseSha);
       assert.equal(latest.instruction, again.instruction);
+      assert.equal(latest.continuedFrom, undefined);
+      assert.deepEqual(state.sources, [original, original]);
+      assert.deepEqual(state.parents, [repo.sha, repo.sha]);
+      const standalone = await pool.query("SELECT parent_run_id, parent_sha FROM iris_live_inputs WHERE run_id = $1", [next]);
+      assert.deepEqual(standalone.rows, [{ parent_run_id: null, parent_sha: null }]);
       assert.ok(latest.headSha && latest.headSha !== first.headSha);
       const head = latest.headSha, ci = latest.checks.at(-1)!.runId, oldCi = first.checks.at(-1)!.runId;
       assert.equal(await session.approve(id, first.headSha!, oldCi), false);
@@ -187,6 +202,7 @@ test("failed editor, failed check and wrong CI revision never publish a review o
         assert.equal(run.approved, false);
         assert.doesNotMatch(JSON.stringify(run), /private diagnostic/);
         assert.equal(await session.approve(id, run.headSha ?? repo.sha, run.checks.at(-1)?.runId ?? "unknown"), false);
+        assert.equal(await session.start({ ...input, taskId: run.taskId, parentSha: run.checks.at(-1)?.sha ?? repo.sha }), undefined);
       }
       assert.equal((await pool.query("SELECT run_id FROM iris_reviews")).rowCount, 0);
     } finally { await session.close(); }
@@ -194,26 +210,146 @@ test("failed editor, failed check and wrong CI revision never publish a review o
   });
 });
 
-test("cancelling an active check interrupts it and leaves a cancelled DB Run without evidence", integration, async () => {
+for (const fault of ["wait", "cleanup"]) {
+  const expected = fault === "cleanup" ? "failed" : "cancelled";
+  test("cancellation during a check with " + fault + " reports " + expected + " and no evidence", integration, async () => {
+    await withTestDatabase(async pool => {
+      const { state, deps } = simulate();
+      state.fault = fault;
+      const session = await liveSession(pool, names, false, signal, deps);
+      try {
+        const id = await session.start(input);
+        assert.ok(id);
+        for (let i = 0; !state.checks && i < 500; i++) await delay(10);
+        assert.equal(state.checks, 1);
+        assert.equal(await session.start(input), undefined);
+        assert.equal(await session.cancel(id), true);
+        const run = await finished(session, id);
+        assert.equal(state.interrupted, true);
+        assert.equal(run.state, expected);
+        assert.equal(run.patch, undefined);
+        assert.doesNotMatch(JSON.stringify(run), /private diagnostic/);
+        assert.equal(await session.cancel(id), false);
+        const db = (await pool.query("SELECT state FROM iris_runs WHERE id = $1", [id])).rows[0].state;
+        if (fault === "wait") assert.equal(db, "cancelled");
+        else assert.ok(db === "cancelled" || db === "failed");
+        assert.equal((await pool.query("SELECT run_id FROM iris_reviews")).rowCount, 0);
+      } finally { await session.close(); }
+      assert.equal(state.open, 0);
+    });
+  });
+}
+
+test("explicit continuation uses only the latest unapproved text and compares the full edit to the original base", integration, async () => {
   await withTestDatabase(async pool => {
     const { state, deps } = simulate();
-    state.fault = "wait";
     const session = await liveSession(pool, names, false, signal, deps);
     try {
       const id = await session.start(input);
       assert.ok(id);
-      for (let i = 0; !state.checks && i < 500; i++) await delay(10);
-      assert.equal(state.checks, 1);
-      assert.equal(await session.start(input), undefined);
-      assert.equal(await session.cancel(id), true);
-      const run = await finished(session, id);
-      assert.equal(state.interrupted, true);
-      assert.equal(run.state, "cancelled");
-      assert.equal(run.patch, undefined);
-      assert.equal(await session.cancel(id), false);
-      assert.equal((await pool.query("SELECT state FROM iris_runs WHERE id = $1", [id])).rows[0].state, "cancelled");
-      assert.equal((await pool.query("SELECT run_id FROM iris_reviews")).rowCount, 0);
+      const first = await finished(session, id);
+      assert.ok(first.headSha);
+      const follow = { ...input, instruction: "追記", taskId: first.taskId, parentSha: first.headSha };
+      for (const change of [{ taskId: undefined }, { taskId: "unknown" }, { path: files[1] },
+        { repoId: repos[1].id }, { parentSha: repo.sha }, { parentSha: first.headSha.slice(0, 7) }]) {
+        assert.equal(await session.start({ ...follow, ...change }), undefined);
+      }
+      const next = await session.start(follow);
+      assert.ok(next);
+      const run = await finished(session, next);
+      assert.equal(run.state, "succeeded");
+      assert.equal(run.taskId, first.taskId);
+      assert.equal(run.continuedFrom, first.headSha);
+      assert.equal(run.baseSha, repo.sha);
+      assert.ok(run.headSha && run.headSha !== first.headSha);
+      assert.deepEqual(state.sources, [original, "# 見出しを変更\n"]);
+      assert.deepEqual(state.parents, [repo.sha, first.headSha]);
+      const target = await pool.query(
+        `SELECT task_id, base_sha, repo_id::float8 AS repo_id, repo, branch, path, parent_run_id, parent_sha
+         FROM iris_live_inputs WHERE run_id = $1`, [next]);
+      assert.deepEqual(target.rows, [{ task_id: first.taskId, base_sha: repo.sha, repo_id: repo.id,
+        repo: repo.name, branch: repo.branch, path: input.path, parent_run_id: id, parent_sha: first.headSha }]);
+      assert.match(run.patch!, /-# Before\n\+# 見出しを変更 \/ 追記\n/);
+      const saved = await pool.query("SELECT base_sha, sha, patch FROM iris_reviews WHERE run_id = $1", [next]);
+      assert.deepEqual(saved.rows, [{ base_sha: repo.sha, sha: run.headSha, patch: run.patch }]);
+      assert.equal(await session.start(follow), undefined);
+      assert.equal(await session.approve(id, first.headSha, first.checks.at(-1)!.runId), false);
+      assert.equal(await session.approve(next, run.headSha, run.checks.at(-1)!.runId), true);
+      assert.equal(await session.start({ ...follow, parentSha: run.headSha }), undefined);
+      assert.equal(state.editors.length, 2);
     } finally { await session.close(); }
     assert.equal(state.open, 0);
+  });
+});
+
+test("a read-only repository permits local review but cannot create or consume an approval", integration, async () => {
+  await withTestDatabase(async pool => {
+    const { state, deps } = simulate();
+    const session = await liveSession(pool, names, false, signal, deps);
+    try {
+      const id = await session.start({ ...input, repoId: repos[1].id });
+      assert.ok(id);
+      const run = await finished(session, id);
+      assert.equal(run.readOnly, true);
+      assert.equal(run.state, "succeeded");
+      assert.ok(run.patch && run.headSha);
+      assert.equal(await session.approve(id, run.headSha, run.checks.at(-1)!.runId), false);
+      assert.equal((await session.list(signal))?.[0].approved, false);
+      assert.equal((await pool.query("SELECT id FROM iris_draft_approvals")).rowCount, 0);
+    } finally { await session.close(); }
+    assert.equal(state.open, 0);
+  });
+});
+
+for (const phase of ["model", "check"]) {
+  test("revocation during " + phase + " suppresses a late valid result and discards the workspace", integration, async () => {
+    await withTestDatabase(async pool => {
+      const { state, deps } = simulate();
+      state.fault = "pause-" + phase;
+      const session = await liveSession(pool, names, false, signal, deps);
+      try {
+        const id = await session.start(input);
+        assert.ok(id);
+        const entered = () => phase === "model" ? state.editors.length === 1 : state.checks === 1;
+        for (let i = 0; !entered() && i < 500; i++) await delay(10);
+        assert.ok(entered());
+        state.access = false;
+        assert.equal(await session.list(signal), undefined);
+        state.resume.resolve();
+        for (let i = 0; state.open > 0 && i < 500; i++) await delay(10);
+        assert.equal(state.open, 0);
+        assert.equal(state.checks, phase === "model" ? 0 : 1);
+        assert.equal(await session.list(signal), undefined);
+        assert.equal(await session.start(input), undefined);
+        const db = (await pool.query("SELECT state FROM iris_runs WHERE id = $1", [id])).rows[0].state;
+        assert.ok(db === "cancelled" || db === "failed");
+        assert.equal((await pool.query("SELECT run_id FROM iris_reviews")).rowCount, 0);
+        assert.equal((await pool.query("SELECT id FROM iris_draft_approvals")).rowCount, 0);
+      } finally {
+        state.resume.resolve();
+        await session.close();
+      }
+    });
+  });
+}
+
+test("a cancelled viewer does not revoke other requests but a lost permission permanently closes the catalog", integration, async () => {
+  await withTestDatabase(async pool => {
+    const { state, deps } = simulate();
+    const session = await liveSession(pool, names, false, signal, deps);
+    try {
+      assert.equal(await session.getConfig(AbortSignal.abort()), undefined);
+      const config = await session.getConfig(signal);
+      assert.ok(config);
+      config.repositories[0].files.push("fake.md");
+      assert.deepEqual((await session.getConfig(signal))?.repositories[0].files, files);
+      state.access = false;
+      assert.equal(await session.getConfig(signal), undefined);
+      state.access = true;
+      assert.equal(await session.getConfig(signal), undefined);
+      assert.equal(await session.list(signal), undefined);
+      assert.equal(await session.start(input), undefined);
+      assert.equal(state.editors.length, 0);
+    } finally { await session.close(); }
   });
 });

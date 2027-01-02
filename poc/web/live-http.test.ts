@@ -5,6 +5,7 @@ import { host, localApp, type LiveService } from "./http.ts";
 const base = "http://" + host;
 const launch = "ab".repeat(32);
 const origin = { host, origin: base };
+const tab = "X-Iris-Session";
 const bearer = { ...origin, authorization: "Bearer " + launch };
 const repo = { id: 7, name: "example/project", branch: "main", sha: "a".repeat(40), files: ["docs/readme.md"] };
 const request = { repoId: repo.id, baseSha: repo.sha, path: repo.files[0], harness: "ollama", instruction: "見出しを変更" };
@@ -13,6 +14,7 @@ function setup() {
   const calls: unknown[] = [];
   const service: LiveService = {
     config: { mode: "github", repositories: [repo], models: ["ollama", "kiro-cli"] },
+    async getConfig(signal) { calls.push("config"); return signal.aborted ? undefined : service.config; },
     list() { calls.push("list"); return []; },
     async start(input) {
       calls.push(input);
@@ -26,13 +28,16 @@ function setup() {
   const app = localApp(service, "Iris", launch);
   const exchange = (headers: Record<string, string> = bearer) =>
     app.request(base + "/api/session", { method: "POST", headers });
-  const cookie = async () => (await exchange()).headers.get("set-cookie")!.split(";")[0];
-  const post = (cookie: string, data: unknown, headers = {}, path = "/runs") =>
+  const credentials = async () => {
+    const { headers } = await exchange();
+    return { cookie: headers.get("set-cookie")!.split(";")[0], [tab]: headers.get(tab)! };
+  };
+  const post = (auth: Record<string, string>, data: unknown, headers = {}, path = "/runs") =>
     app.request(base + "/api" + path, {
-      method: "POST", headers: { ...origin, cookie, "content-type": "application/json", ...headers },
+      method: "POST", headers: { ...origin, ...auth, "content-type": "application/json", ...headers },
       body: JSON.stringify(data),
     });
-  return { app, service, calls, exchange, cookie, post };
+  return { app, service, calls, exchange, credentials, post };
 }
 
 test("live mode exchanges a valid launch bearer exactly once, never on a page load or via query/body", async () => {
@@ -46,6 +51,7 @@ test("live mode exchanges a valid launch bearer exactly once, never on a page lo
   const page = await app.request(base + "/#" + launch, { headers: { host } });
   assert.equal(page.status, 200);
   assert.equal(page.headers.has("set-cookie"), false);
+  assert.equal(page.headers.has(tab), false);
   assert.equal(page.headers.get("referrer-policy"), "no-referrer");
   assert.equal(await page.text(), "Iris");
   const viaBody = await app.request(base + "/api/session?key=" + launch, {
@@ -58,6 +64,7 @@ test("live mode exchanges a valid launch bearer exactly once, never on a page lo
     const denied = await exchange(headers);
     assert.equal(denied.status, 403);
     assert.equal(denied.headers.has("set-cookie"), false);
+    assert.equal(denied.headers.has(tab), false);
     assert.equal(await denied.text(), "");
   }
   const results = await Promise.all([exchange(), exchange(), exchange()]);
@@ -67,51 +74,73 @@ test("live mode exchanges a valid launch bearer exactly once, never on a page lo
   assert.match(cookies[0], /^iris_local=[a-f0-9]{64};/);
   for (const attr of ["Path=/api", "HttpOnly", "SameSite=Strict"]) assert.ok(cookies[0].split("; ").includes(attr));
   assert.ok(!cookies[0].includes(launch));
+  const keys = results.flatMap(r => r.headers.get(tab) ?? []);
+  assert.equal(keys.length, 1);
+  assert.match(keys[0], /^[a-f0-9]{64}$/);
+  assert.notEqual(keys[0], launch);
+  assert.ok(!cookies[0].includes(keys[0]));
   assert.equal((await exchange()).status, 403);
 });
 
-test("config, history and mutations require this instance's cookie and loopback authority", async () => {
-  const { app, calls, service, cookie, post } = setup();
-  const own = await cookie();
-  const other = await setup().cookie();
+test("all live routes require the same launch’s cookie and independent tab key on loopback", async () => {
+  const { app, calls, credentials, post } = setup();
+  const own = await credentials();
+  const other = await setup().credentials();
   const unauthorized: Record<string, string>[] = [
-    { host, cookie: "" }, { host, cookie: other }, { host, cookie: "iris_local=" + launch },
-    { host: "example.invalid", cookie: own }, { host, origin: "https://other.invalid", cookie: own },
+    {}, { cookie: own.cookie }, { [tab]: own[tab] }, { ...own, cookie: other.cookie },
+    { ...own, [tab]: other[tab] }, { ...own, [tab]: launch }, { ...own, [tab]: own[tab].slice(1) },
+    { ...own, [tab]: own.cookie.split("=")[1] }, { ...own, cookie: "iris_local=" + launch },
+    { ...own, host: "example.invalid" }, { ...own, origin: "https://other.invalid" },
   ];
-  for (const headers of unauthorized) {
+  for (const auth of unauthorized) {
     for (const path of ["/api/config", "/api/runs"]) {
-      const denied = await app.request(base + path, { headers });
+      const denied = await app.request(base + path, { headers: { host, ...auth } });
       assert.equal(denied.status, 403);
+      assert.equal(denied.headers.has(tab), false);
       assert.equal(await denied.text(), "");
     }
     for (const path of ["/runs", "/runs/run-1/approve", "/runs/run-1/cancel"]) {
-      assert.equal((await post(own, request, headers, path)).status, 403);
+      assert.equal((await post(auth, request, {}, path)).status, 403);
     }
   }
   assert.equal((await post(own, request, { origin: "" })).status, 403);
   assert.deepEqual(calls, []);
-  const headers = { host, cookie: own };
-  const config = await app.request(base + "/api/config", { headers });
-  assert.equal(config.status, 200);
-  assert.equal(config.headers.get("cache-control"), "no-store");
-  assert.deepEqual(await config.json(), service.config);
+});
+
+test("config and history recheck access, deny stale data and suppress diagnostics", async () => {
+  const { app, calls, service, credentials } = setup();
+  const headers = { host, ...await credentials() };
+  const config = () => app.request(base + "/api/config", { headers });
   const history = () => app.request(base + "/api/runs", { headers });
+  const ok = await config();
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("cache-control"), "no-store");
+  assert.equal(ok.headers.has(tab), false);
+  assert.deepEqual(await ok.json(), service.config);
   assert.deepEqual(await (await history()).json(), []);
-  service.list = async () => undefined;
-  assert.equal((await history()).status, 403);
-  service.list = async () => { throw Error("dummy-secret"); };
-  const failed = await history();
-  assert.equal(failed.status, 503);
-  assert.deepEqual(await failed.json(), { error: "unavailable" });
+  assert.deepEqual(calls, ["config", "list"]);
+  service.getConfig = service.list = async () => undefined;
+  for (const read of [config, history]) {
+    const denied = await read();
+    assert.equal(denied.status, 403);
+    assert.equal(await denied.text(), "");
+  }
+  service.getConfig = service.list = async () => { throw Error("dummy-secret"); };
+  for (const read of [config, history]) {
+    const failed = await read();
+    assert.equal(failed.status, 503);
+    assert.deepEqual(await failed.json(), { error: "unavailable" });
+  }
 });
 
 test("live starts accept exact targets and instructions and reject fixture flags or injected settings", async () => {
-  const { calls, cookie, post, service } = setup();
-  const own = await cookie();
+  const { calls, credentials, post, service } = setup();
+  const own = await credentials();
   for (const data of [null, [], { scenario: "direct", harness: "kiro-cli", instruction: "change" },
     ...[{ repoId: "7" }, { repoId: 0 }, { repoId: 1.5 }, { repoId: Number.MAX_SAFE_INTEGER + 1 },
       { baseSha: "main" }, { baseSha: repo.sha.toUpperCase() }, { path: "" }, { path: "a".repeat(241) },
-      { taskId: "../run" }, { harness: "codex-acp" }, { harness: "kiro-crew" }, { instruction: " " },
+      { parentSha: "b".repeat(40) }, { taskId: "t", parentSha: "" }, { taskId: "t", parentSha: repo.sha },
+      { taskId: "t", parentSha: "0".repeat(40) }, { taskId: "t", parentSha: "branch" }, { taskId: "../run" }, { harness: "codex-acp" }, { harness: "kiro-crew" }, { instruction: " " },
       { instruction: "あ".repeat(2800) }, { instruction: "a\0b" }, { scenario: "direct" }, { scenario: "retry" },
       { sample: false }, { ownerId: "other" }, { command: "run" }, { grantIncluded: true }, { token: "dummy-secret" },
     ].map(patch => ({ ...request, ...patch }))]) {
@@ -121,12 +150,13 @@ test("live starts accept exact targets and instructions and reject fixture flags
   assert.equal((await post(own, { ...request, instruction: "x".repeat(17000) })).status, 413);
   assert.deepEqual(calls, []);
   const next = { ...request, harness: "kiro-cli", taskId: "task-1" };
-  for (const body of [request, next]) {
+  const follow = { ...next, parentSha: "c".repeat(40) };
+  for (const body of [request, next, follow]) {
     const response = await post(own, body);
     assert.equal(response.status, 201);
     assert.deepEqual(await response.json(), { id: "run-1" });
   }
-  assert.deepEqual(calls, [{ ...request, taskId: undefined }, next]);
+  assert.deepEqual(calls, [{ ...request, taskId: undefined }, next, follow]);
   service.config.models = ["ollama"];
   for (const data of [next, { ...request, path: "other.md" }, { ...request, repoId: 8 },
     { ...request, baseSha: "b".repeat(40) }]) {

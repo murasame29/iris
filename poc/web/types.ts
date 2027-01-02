@@ -8,6 +8,8 @@ export type Start = {
 };
 
 export type ReviewRun = {
+  continuedFrom?: string;
+  readOnly?: true;
   repository?: { id: number; name: string; branch: string; path: string };
   phase?: "fetch" | "model" | "check" | "review";
   failure?: "access" | "repository" | "model" | "check" | "review";
@@ -33,5 +35,5 @@ export type LiveConfig = { mode: "github"; repositories: LiveRepo[]; models: ("o
 export type Config = { mode: "fixture" } | LiveConfig;
 export type LiveTarget = { repoId: number; baseSha: string; path: string };
 export type LiveStart = LiveTarget & {
-  harness: "ollama" | "kiro-cli"; instruction: string; taskId?: string;
+  harness: "ollama" | "kiro-cli"; instruction: string; taskId?: string; parentSha?: string;
 };

@@ -15,6 +15,20 @@ import "./style.css";
 import "./live.css";
 
 const endpoint = "/api/runs";
+const tabHeader = "X-Iris-Session";
+const tabStorage = "iris.session";
+let tabKey = "";
+function tabHeaders(): Record<string, string> {
+  return tabKey ? { [tabHeader]: tabKey } : {};
+}
+function rememberTab(value: string) {
+  tabKey = value;
+  try {
+    if (value) sessionStorage.setItem(tabStorage, value);
+    else sessionStorage.removeItem(tabStorage);
+  } catch { /* With storage disabled the key lives only until reload. */ }
+}
+
 async function initialize(): Promise<Config> {
   const hash = window.location.hash;
   if (hash.startsWith("#session=")) {
@@ -23,12 +37,23 @@ async function initialize(): Promise<Config> {
     if (!token) throw Error();
     const session = await fetch("/api/session", { method: "POST", redirect: "error", credentials: "same-origin",
       headers: { Authorization: "Bearer " + token }, signal: AbortSignal.timeout(30000) });
-    if (!session.ok) throw Error();
+    const key = session.headers.get(tabHeader);
+    if (session.status !== 204 || !key || !/^[a-f0-9]{64}$/.test(key)) throw Error();
+    rememberTab(key);
+  } else {
+    try {
+      const saved = sessionStorage.getItem(tabStorage);
+      if (saved && /^[a-f0-9]{64}$/.test(saved)) tabKey = saved;
+    } catch { /* A fixture session can still start without storage. */ }
   }
-  const res = await fetch("/api/config", { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30000) });
+  const res = await fetch("/api/config", { headers: tabHeaders(), cache: "no-store", redirect: "error",
+    signal: AbortSignal.timeout(30000) });
+  if (res.status === 401 || res.status === 403) rememberTab("");
   if (!res.ok) throw Error();
   const config: Config = await res.json();
   if (config.mode !== "github" && config.mode !== "fixture") throw Error();
+  if (config.mode === "fixture") rememberTab("");
+  else if (!tabKey) throw Error();
   return config;
 }
 
@@ -38,7 +63,7 @@ function Launch() {
   const { t } = useLocale();
   const [config, setConfig] = useState<Config | null>();
   useEffect(() => { void connection.then(setConfig); }, []);
-  if (config) return <App config={config} expired={() => setConfig(null)} />;
+  if (config) return <App config={config} expired={() => { rememberTab(""); setConfig(null); }} />;
   return <main className="empty">{config === null ?
     <p role="alert">{t("セッションを確認できません。サーバー起動時に表示された URL を開き直してください。使用済みの場合はサーバーを再起動してください。",
       "Cannot verify this session. Reopen the URL shown when the server started. If it has already been used, restart the server.")}</p> :
@@ -117,7 +142,8 @@ function App({ config, expired }: { config: Config; expired(): void }) {
   async function refresh() {
     const ticket = ++request.current;
     try {
-      const res = await fetch(endpoint, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(live ? 30000 : 8000) });
+      const res = await fetch(endpoint, { headers: tabHeaders(), cache: "no-store", redirect: "error",
+        signal: AbortSignal.timeout(live ? 30000 : 8000) });
       if (res.status === 401 || res.status === 403) return expired();
       if (!res.ok) throw Error();
       const list: ReviewRun[] = await res.json();
@@ -150,7 +176,7 @@ function App({ config, expired }: { config: Config; expired(): void }) {
     setError(false);
     try {
       const response = await fetch(endpoint + path, { method: "POST", redirect: "error",
-        headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        headers: { ...tabHeaders(), "content-type": "application/json" }, body: JSON.stringify(body) });
       if (response.status === 401 || response.status === 403) { expired(); return false; }
       if (!response.ok) throw Error();
       if (response.status === 201) choose((await response.json()).id);
@@ -170,7 +196,7 @@ function App({ config, expired }: { config: Config; expired(): void }) {
     showNav ? t("サイドバーを閉じる", "Hide sidebar") : t("サイドバーを開く", "Show sidebar");
   const themeName = theme === "dark" ? t("ライトモードに切り替え", "Switch to light mode") : t("ダークモードに切り替え", "Switch to dark mode");
   const shown = tasks.filter(r => title(r).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
-  const canApprove = !busy && latest && !offline;
+  const canApprove = !busy && latest && !offline && !run?.readOnly;
   const inspect = (value: Tab) => {
     change(value);
     if (window.innerWidth <= 765) document.getElementById("review")?.scrollIntoView({ block: "start" });
@@ -237,13 +263,18 @@ function App({ config, expired }: { config: Config; expired(): void }) {
                   {t("実行", "Run")} #{history.length - history.indexOf(run)} <ChevronDown /></button>}
             </header>
             <Conversation run={run} key={run.id} first={history.at(-1)?.id === run.id} latest={latest} inspect={inspect} />
-            {live ? <LiveComposer key={"form-" + run.id} config={live} run={run} busy={blocked}
+            {live && !latest ? <div className="past-run">
+              <small>{t("追加指示はこのタスクの最新の実行から送れます。",
+                "Send follow-ups from the latest run of this task.")}</small>
+              <button className="secondary" onClick={() => choose(history[0].id)}>
+                {t("最新の実行を開く", "Open latest run")}</button>
+            </div> : live ? <LiveComposer key={"form-" + run.id} config={live} run={run} busy={blocked}
               submit={input => send("", input)} /> :
               <Composer key={"form-" + run.id} initial={run.harness} busy={blocked}
                 submit={input => send("", { ...input, taskId: run.taskId })} />}
           </section>
           <Review run={run} history={history} select={choose} tab={tab} change={change} expand={() => expand(!expanded)}
-            expanded={expanded} approve={() => setDialog("approval")} enabled={run.approved || canApprove} />
+            expanded={expanded} approve={() => setDialog("approval")} enabled={run.approved || canApprove || !!run.readOnly} />
         </div>}
     </main>
     {dialog === "new" && <Dialog title={t("新しいタスク", "New task")} close={close}>

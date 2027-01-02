@@ -18,6 +18,9 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
     const initial = run?.harness ?? "ollama";
     return config.models.find(m => m === initial) ?? "";
   });
+  const [restart, setRestart] = useState(false);
+  const previous = run?.state === "succeeded" && !run.approved ? run.headSha : undefined;
+  const parentSha = restart ? undefined : previous;
   const baseSha = run?.baseSha ?? repo?.sha;
   const available = !!repo && !!path && repo.files.includes(path) && repo.sha === baseSha;
   const name = run ? t("再実行", "Run again") : t("タスクを開始", "Start task");
@@ -27,11 +30,18 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
     e.preventDefault();
     if (busy || !available || !text.trim() || !model || !config.models.includes(model)) return;
     if (await submit({ repoId: repo.id, path, baseSha, harness: model, instruction: text,
-      ...(run && { taskId: run.taskId }) })) setText("");
+      ...(run && { taskId: run.taskId }), ...(parentSha && { parentSha }) })) setText("");
   }}>
-    {run ? <small className="live-target" title={path}>
-      {t("元のファイルから再実行", "Restart from the original file")} · <code>{path} @ {short(run.baseSha)}</code>
-    </small> : <>
+    {run ? <div className="live-follow">
+      {previous ? <label className="choice"><GitBranch />
+        <select aria-label={t("編集の開始点", "Starting point")} title={parentSha ?? run.baseSha}
+          value={restart ? "base" : "previous"} disabled={busy} onChange={e => setRestart(e.target.value === "base")}>
+          <option value="previous">{t("前回の変更に追加", "Continue from the last edit")} · {short(previous)}</option>
+          <option value="base">{t("ベースからやり直す", "Restart from the base")} · {short(run.baseSha)}</option>
+        </select><ChevronDown /></label> :
+        <small>{t("元のファイルから再実行", "Restart from the original file")} · {short(run.baseSha)}</small>}
+      <code className="live-target" title={path}>{path}</code>
+    </div> : <>
       <div className="live-fields">
         <label>{t("リポジトリ", "Repository")}
           <span className="choice"><FolderGit2 /><select aria-label={t("リポジトリ", "Repository")} value={repoId ?? ""}
@@ -75,8 +85,10 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
       </div>
     </div>
     <small id={caution} className="live-caution" aria-live="polite">
-      {kiro && <strong>{t("公開ファイルの全文と指示を Kiro に送信し、クレジットを消費します。",
-        "The entire public file and your instructions will be sent to Kiro and use credits.")} </strong>}
+      {kiro && <strong>{parentSha ? t("前回の変更を含むファイルの全文と指示を Kiro に送信し、クレジットを消費します。",
+        "The entire file, including the previous edit, and your instructions will be sent to Kiro and use credits.") :
+        t("公開ファイルの全文と指示を Kiro に送信し、クレジットを消費します。",
+          "The entire public file and your instructions will be sent to Kiro and use credits.")}</strong>}
       {model === "ollama" && t("ローカルの Ollama で編集します。", "Edits run locally with Ollama. ")}
       {t("秘密情報は入力しないでください。モデルは自動で切り替わりません。",
         "Do not enter secrets. Models never switch automatically.")}
@@ -91,7 +103,9 @@ export function LiveHelp() {
       "The selected model edits one file from a public GitHub repository. Iris shows the diff and static checks only. It does not run the repository’s code or tests.")}</p>
     <p>{t("Ollama はローカルで動作します。Kiro CLI を選ぶと公開ファイルの全文と指示を Kiro に送信し、クレジットを消費します。秘密情報は入力しないでください。モデルは自動で切り替わりません。",
       "Ollama runs locally. Kiro CLI sends the entire public file and your instructions to Kiro and uses credits. Do not enter secrets. Models never switch automatically.")}</p>
-    <p>{t("追加指示では元の SHA のファイルから新しく編集します。承認と下書きの保存はローカルのみで、GitHub への書き込みや PR の作成はありません。",
-      "Follow-ups start from the file at its original SHA. Drafts and approvals stay local. Iris never pushes changes or opens a pull request on GitHub.")}</p>
+    <p>{t("追加指示は各タスクの最新の実行から送れます。静的検査に合格した未承認の変更があれば、既定でその変更を引き継ぎます。元のファイルからやり直すこともできます。引き継いだ変更はモデルに送るファイルに含まれます。",
+      "Send follow-ups from the latest run of a task. By default, they build on the last unapproved edit that passed static checks. You can also restart from the original file. The selected model receives the file with any edits you carry forward.")}</p>
+    <p>{t("下書きと承認はローカルのみで、GitHub への書き込みや PR の作成はありません。書き込み権限がない場合は、差分の確認と下書きのコピーができますが、承認はできません。",
+      "Drafts and approvals stay local. Iris never pushes changes or opens a pull request on GitHub. Without write access you can review the diff and copy the draft, but cannot approve it.")}</p>
   </>;
 }

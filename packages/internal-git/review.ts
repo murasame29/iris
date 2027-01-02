@@ -35,7 +35,7 @@ export function reviewStore(pool: Pool) {
     const result = await pool.query(
       `INSERT INTO iris_reviews
        (owner_id, task_id, run_id, attempt, sha, base_sha, patch, ci_run_id, ci_job_id, workflow_sha, tests)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (run_id) DO NOTHING`,
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
       [ownerId, taskId, runId, attempt, sha, baseSha, patch, ci.runId, ci.jobId, ci.workflowSha, ci.tests]);
     return result.rowCount === 1;
   }

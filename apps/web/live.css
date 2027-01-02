@@ -21,8 +21,13 @@
 .live-fields select { width:100%; min-width:0; text-overflow:ellipsis; font-size:13px; padding-block:10px; color:var(--ink) }
 .live-base { display:flex; align-items:center; gap:5px; overflow-wrap:anywhere; margin:8px 0 16px }
 .live-base svg { width:13px }
-.live-target { margin-bottom:8px }
-.live-target code { font-size:11px; color:var(--second) }
+.live-follow { display:flex; gap:8px; align-items:center; margin-bottom:9px }
+.live-follow .choice,.live-follow small { flex-shrink:0; max-width:100% }
+.live-follow select { max-width:100%; font-size:12px; text-overflow:ellipsis }
+.live-target { font-size:11px; color:var(--muted) }
+.past-run { display:flex; gap:10px; align-items:center; flex-wrap:wrap; padding:14px 18px; border-top:1px solid var(--rule) }
+.past-run small { flex:1 1 155px }
+.past-run .secondary { font-size:12px; padding:7px 10px }
 .live-form .controls { flex-wrap:wrap; gap:7px; justify-content:space-between }
 .live-form .primary { margin-left:auto; font-size:12.5px; padding-inline:12px }
 .live-caution { margin:9px 2px 0; line-height:1.65 }

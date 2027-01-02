@@ -25,6 +25,15 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
   const evidence = reviewStore(pool);
   const shutdown = new AbortController();
   const lifetime = AbortSignal.any([signal, shutdown.signal]);
+  // Once any live check observes a revocation, no in-flight or later operation may reuse this session.
+  async function permitted(repo: Repository, parent: AbortSignal) {
+    const until = AbortSignal.any([lifetime, parent]);
+    if (until.aborted) return false;
+    const ok = await deps.catalog.current(repo, until).catch(() => false);
+    if (!ok && !until.aborted) shutdown.abort();
+    return ok === true && !until.aborted;
+  }
+
   const repos = await deps.catalog.list(lifetime);
   const ownerId = repos[0]?.ownerId;
   if (!ownerId || repos.some(r => r.ownerId !== ownerId)) throw Error("No verified public repositories");
@@ -33,7 +42,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
     const { id, name, branch, sha } = repo;
     const workspace = await deps.open(repo, lifetime);
     try {
-      if (!workspace.files.length || !await deps.catalog.current(repo, lifetime)) throw Error("Repository changed");
+      if (!workspace.files.length || !await permitted(repo, lifetime)) throw Error("Repository changed");
       config.repositories.push({ id, name, branch, sha, files: [...workspace.files] });
     } finally { workspace.close(); }
   }
@@ -41,13 +50,14 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
   const runs: ReviewRun[] = [];
   const reviews = new Map<string, { workspace: Workspace; repo: Repository; ci: Review["ci"] }>();
   let active: Work | undefined;
+  const approving = new Set<string>();
   const latest = (taskId: string) => runs.find(r => r.taskId === taskId);
   const eligible = (taskId: string, id: string) => !lifetime.aborted && active?.ref.taskId !== taskId
     && latest(taskId)?.id === id && reviews.has(id);
   const approvals = persistentApprovals(pool, {
     async current(draft) {
       const review = reviews.get(draft.runId);
-      if (!review || !eligible(draft.taskId, draft.runId) || !await deps.catalog.current(review.repo, lifetime)) return;
+      if (!review || !eligible(draft.taskId, draft.runId) || !await permitted(review.repo, lifetime)) return;
       const run = await store.getRun(draft);
       const saved = await evidence.read(draft);
       if (!run || !saved || !eligible(draft.taskId, draft.runId)) return;
@@ -58,7 +68,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
     async canWrite(draft) {
       const review = reviews.get(draft.runId);
       return !!review?.repo.canPush && draft.ownerId === ownerId && eligible(draft.taskId, draft.runId)
-        && await deps.catalog.current(review.repo, lifetime);
+        && await permitted(review.repo, lifetime);
     },
   });
 
@@ -69,6 +79,8 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
   }
 
   async function approve(id: string, headSha: string, ciRunId: string) {
+    if (approving.has(id)) return false;
+    approving.add(id);
     try {
       const run = runs.find(r => r.id === id);
       const review = reviews.get(id);
@@ -84,21 +96,24 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       run.approved = true;
       return true;
     } catch { return false; }
+    finally { approving.delete(id); }
   }
 
-  async function perform(run: ReviewRun, work: Work, repo: Repository, path: string) {
+  async function perform(run: ReviewRun, work: Work, repo: Repository, path: string, inherited?: Workspace) {
     const { ref } = work;
     const stop = AbortSignal.any([lifetime, work.stop.signal]);
     const deadline = Date.now() + 240_000;
-    let workspace: Workspace | undefined;
+    let workspace = inherited;
+    const inputSha = run.continuedFrom ?? repo.sha;
     let head = repo.sha;
     let slot: string | undefined;
     let pending: ReturnType<Adapter["execute"]> | undefined;
     let model: Promise<Proposal> | undefined;
     let denied = false;
+    let cleanupFailed = false;
     async function access(s: AbortSignal) {
       if (s.aborted || stop.aborted || active !== work) return false;
-      const ok = await deps.catalog.current(repo, s);
+      const ok = await permitted(repo, s);
       if (!ok && !s.aborted) denied = true;
       return ok && !s.aborted && !denied && !stop.aborted && active === work;
     }
@@ -110,26 +125,31 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
         return !until.aborted && !stop.aborted && !denied && active === work && slot === uid
           && row?.state === "running" && row.attempt === a.attempt && row.sha === a.sha && row.baseSha === repo.sha;
       }
-      const authorized = async (until: AbortSignal) => await access(until) && await current(until);
+      const authorized = async (until: AbortSignal) => await current(until) && await access(until) && await current(until);
       if (!await current(s) || a.sha !== head) return false;
       if (a.attempt === 0) {
-        workspace = await deps.open(repo, s);
+        workspace ??= await deps.open(repo, s);
         s.throwIfAborted();
         const file = { path, source: workspace.read(path) };
         const request = await store.getRequest(ref);
+        const bound = await pool.query(
+          `SELECT 1 FROM iris_live_inputs WHERE run_id = $1 AND task_id = $2 AND base_sha = $3
+           AND repo_id = $4 AND repo = $5 AND branch = $6 AND path = $7 AND COALESCE(parent_sha, base_sha) = $8`,
+          [run.id, run.taskId, repo.sha, repo.id, repo.name, repo.branch, path, inputSha]);
+        if (bound.rowCount !== 1 || s.aborted) return false;
         if (!request || request.harness !== run.harness || request.instruction !== run.instruction) return false;
         run.phase = "model";
         const driver = (request.harness === "kiro-cli" ? deps.kiro : deps.ollama)(file, authorized);
         const harnesses = createHarnesses({ [request.harness]: {
           billing: driver.billing, run: (input: Input) => model = driver.run(input),
         } });
-        const result = await harnesses.dispatch({ request, sandboxUid: uid, sha: a.sha, signal: s, deadline }, {
+        const result = await harnesses.dispatch({ request, sandboxUid: uid, sha: inputSha, signal: s, deadline }, {
           current,
           grantIncluded: async id => kiro && id === "kiro-cli",
           async accept(edit, until) {
             if (edit.kind !== "replacement" || !workspace || !await authorized(until)) return false;
-            head = workspace.commit(a.sha, path, edit.text);
-            return head !== a.sha;
+            head = workspace.commit(inputSha, path, edit.text);
+            return head !== inputSha && head !== repo.sha;
           },
         });
         return result === "accepted" ? "proposed" : false;
@@ -152,7 +172,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       execute(a, uid, s) { return pending = step(a, uid, s); },
       async remove(_a, uid) {
         // Both controller and dispatcher can return early on abort. Drain the underlying operations.
-        try { await pending; } catch (error) { if (error instanceof CleanupError) throw error; }
+        try { await pending; } catch (error) { if (error instanceof CleanupError) { cleanupFailed = true; throw error; } }
         await model?.catch(() => {});
         if (uid !== slot) throw Error();
         slot = undefined;
@@ -181,7 +201,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
       Object.assign(run, review, { state: "succeeded" });
     } catch {
       await store.cancel(ref).catch(() => false);
-      run.state = stop.aborted ? "cancelled" : "failed";
+      run.state = stop.aborted && !cleanupFailed ? "cancelled" : "failed";
       if (run.state === "failed") run.failure = denied ? "access" : run.phase === "fetch" ? "repository" : run.phase;
     } finally {
       if (!reviews.has(run.id)) {
@@ -194,14 +214,17 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
 
   async function start(input: LiveStart) {
     if (lifetime.aborted || active || runs.length >= 20 || !input || typeof input !== "object"
-        || Object.keys(input).some(k => !["repoId", "path", "baseSha", "harness", "instruction", "taskId"].includes(k))) return;
-    const { repoId, path, baseSha, harness, instruction, taskId = randomUUID() } = input;
+        || Object.keys(input).some(k => !["repoId", "path", "baseSha", "harness", "instruction", "taskId", "parentSha"].includes(k))) return;
+    const { repoId, path, baseSha, harness, instruction, parentSha, taskId = randomUUID() } = input;
     const repo = repos.find(r => r.id === repoId);
     if (!repo || baseSha !== repo.sha || !config.repositories.find(r => r.id === repoId)?.files.includes(path)
         || !config.models.includes(harness) || !isHarnessRequest({ harness, instruction })) return;
     const previous = latest(taskId);
-    if (input.taskId !== undefined && (!previous || previous.repository?.id !== repoId
+    if (input.taskId !== undefined && (!previous || approving.has(previous.id) || previous.repository?.id !== repoId
         || previous.repository.path !== path || previous.baseSha !== baseSha)) return;
+    const parent = parentSha !== undefined && previous ? reviews.get(previous.id) : undefined;
+    if (parentSha !== undefined && (!parent || !previous || previous.approved || previous.state !== "succeeded"
+        || previous.headSha !== parentSha || parent.ci.sha !== parentSha)) return;
     const id = randomUUID();
     const ref = { ownerId, taskId, runId: id };
     const done = Promise.withResolvers<void>();
@@ -210,19 +233,32 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
     const release = () => { active = undefined; done.resolve(); };
     let launched = false;
     try {
-      if (!await deps.catalog.current(repo, lifetime) || lifetime.aborted) return;
+      if (!await permitted(repo, lifetime) || lifetime.aborted) return;
+      if (parent && previous && parentSha) {
+        const saved = await evidence.read({ ownerId, taskId, runId: previous.id });
+        const git = parent.workspace.review(parentSha);
+        if (git.headSha !== parentSha || git.baseSha !== baseSha || saved?.sha !== parentSha
+            || saved.patch !== git.patch || saved.patch !== previous.patch || saved.ci.runId !== parent.ci.runId) return;
+      }
       if (!previous && !await store.createTask(ownerId, taskId)) return;
       if (!await store.createRun(ref, baseSha, { harness, instruction })) return;
-      if (previous) await discard(previous.id);
+      await pool.query(
+        `INSERT INTO iris_live_inputs (run_id, task_id, base_sha, repo_id, repo, branch, path, parent_run_id, parent_sha)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [id, taskId, baseSha, repo.id, repo.name, repo.branch, path, parent ? previous!.id : null, parentSha ?? null]);
+      if (previous && !parent) await discard(previous.id);
       if (lifetime.aborted) { await store.cancel(ref); return; }
       const run: ReviewRun = {
+        ...(parentSha && { continuedFrom: parentSha }), ...(!repo.canPush && { readOnly: true }),
         id, taskId, title: previous?.title ?? Array.from(instruction.trim().replace(/\s+/gu, " ")).slice(0, 60).join(""),
         repository: { id: repoId, name: repo.name, branch: repo.branch, path }, baseSha, harness, instruction,
         sample: false, scenario: "direct", startedAt: Date.now(), state: "running", phase: "fetch", checks: [], approved: false,
       };
+      // Transfer sole ownership only after every precondition and insert has succeeded.
+      if (parent) reviews.delete(previous!.id);
       runs.unshift(run);
       launched = true;
-      void perform(run, work, repo, path).finally(release);
+      void perform(run, work, repo, path, parent?.workspace).finally(release);
       return id;
     } catch { await store.cancel(ref).catch(() => false); return; }
     finally { if (!launched) release(); }
@@ -236,18 +272,24 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
     return true;
   }
 
+  async function getConfig(s: AbortSignal) {
+    const ok = await Promise.all(repos.map(repo => permitted(repo, s)));
+    if (!s.aborted && !lifetime.aborted && ok.every(Boolean)) return structuredClone(config);
+  }
+
   async function list(s: AbortSignal) {
     const until = AbortSignal.any([lifetime, s]);
     const snapshot = structuredClone(runs);
     const used = repos.filter(repo => snapshot.some(r => r.repository?.id === repo.id));
-    const ok = await Promise.all(used.map(repo => deps.catalog.current(repo, until)));
+    const ok = await Promise.all(used.map(repo => permitted(repo, until)));
     if (!until.aborted && ok.every(Boolean)) return snapshot;
   }
 
   async function close() {
     shutdown.abort();
     await active?.done;
-    for (const id of reviews.keys()) await discard(id);
+    const closed = await Promise.allSettled([...reviews.keys()].map(discard));
+    if (closed.some(r => r.status === "rejected")) throw Error("Workspace cleanup failed");
   }
-  return { config: structuredClone(config), list, start, cancel, approve, close };
+  return { config: structuredClone(config), getConfig, list, start, cancel, approve, close };
 }

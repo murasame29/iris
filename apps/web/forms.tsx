@@ -70,11 +70,14 @@ export function Approval({ run, close, alert, enabled, approve }: {
     harnesses[run.harness] + " で " + repo.path + " を編集しました。静的検査のみ実施し、テストは実行していません。",
     harnesses[run.harness] + " edited " + repo.path + ". Only static checks ran. No tests were executed.") :
     t("add.js で減算していた処理を加算に修正しました。", "Replaced subtraction with addition in add.js.");
-  const local = t("承認はこの端末の検証用です。GitHub に PR は作成されません。",
+  const local = run.readOnly ? t("書き込み権限がないため、ローカルで承認できません。下書きはコピーできます。GitHub に PR は作成されません。",
+    "Write access is required for local approval. You can copy the draft. No pull request will be created on GitHub.") :
+    t("承認はこの端末の検証用です。GitHub に PR は作成されません。",
     "Approval is local to this session. No pull request will be created on GitHub.");
   const markdown = "## " + title(run) + "\n\n" + description + "\n\n"
     + "- " + t("変更先", "Target") + "  " + target
     + (repo ? "\n- " + t("ベース SHA", "Base SHA") + "  " + run.baseSha : "")
+    + (run.continuedFrom ? "\n- " + t("引き継いだ SHA", "Continued from SHA") + "  " + run.continuedFrom : "")
     + "\n- " + t("修正 SHA", "Head SHA") + "  " + run.headSha
     + "\n- " + checks + "  " + last.runId + " (" + last.passed + "/" + last.tests + t(" 件成功", " passed") + ")\n"
     + (repo ? "\n" + local + "\n" : "");
@@ -87,6 +90,7 @@ export function Approval({ run, close, alert, enabled, approve }: {
       <span className="plus"><CircleCheck />{last.passed}/{last.tests} {t("件成功", "passed")} · {checks} {short(last.runId)}</span>
       <details><summary>{repo ? t("SHA と検査 ID をすべて表示", "Show full SHAs and check ID") : t("SHA と CI ID をすべて表示", "Show full SHAs and CI ID")}</summary>
         <dl><dt>{t("ベース SHA", "Base SHA")}</dt><dd>{run.baseSha}</dd>
+          {run.continuedFrom && <><dt>{t("引き継いだ SHA", "Continued from SHA")}</dt><dd>{run.continuedFrom}</dd></>}
           <dt>{t("修正 SHA", "Head SHA")}</dt><dd>{run.headSha}</dd>
           <dt>{repo ? t("検査 ID", "Check ID") : t("CI 実行 ID", "CI run ID")}</dt><dd>{last.runId}</dd></dl>
       </details>
@@ -95,7 +99,7 @@ export function Approval({ run, close, alert, enabled, approve }: {
     {alert && <p role="alert">{alert}</p>}
     <footer><CopyButton label={t("下書きをコピー", "Copy draft")} value={markdown} /><div className="grow" />
       {run.approved ? <span className="plus"><CircleCheck />{t("承認済み", "Approved")}</span> :
-        <button className="primary" disabled={!enabled} onClick={approve}><Check />{t("ローカルで承認", "Approve locally")}</button>}
+        <button className="primary" disabled={!enabled || run.readOnly} onClick={approve}><Check />{t("ローカルで承認", "Approve locally")}</button>}
     </footer>
   </Dialog>;
 }
