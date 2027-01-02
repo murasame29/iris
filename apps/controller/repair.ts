@@ -5,7 +5,7 @@ import type { Attempt, RunRef, taskStore } from "../../packages/tasks/store.ts";
 import { execute, type Result } from "./run.ts";
 
 export type RepairOptions = {
-  store: ReturnType<typeof taskStore>;
+  store: Omit<ReturnType<typeof taskStore>, "propose">;
   harnesses: Harnesses;
   signal: AbortSignal;
   deadline: number;

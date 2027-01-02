@@ -12,7 +12,7 @@ export type Run = RunRef & {
 };
 
 type Change = { state: "cancelled" }
-  | { state: "running" | "retryable" | Outcome | "cancelled"; attempt: number; sha: string };
+  | { state: "running" | "retryable" | Outcome | "cancelled"; attempt: number; sha: string; proposed?: boolean };
 type LockedRun = Pick<Run, "state" | "baseSha" | "attempt">;
 
 const id = (value: string) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
@@ -41,7 +41,7 @@ async function apply(client: PoolClient, runId: string, run: LockedRun, change: 
     const finish = await client.query(
       `UPDATE iris_attempts SET outcome = $3, finished_at = clock_timestamp()
        WHERE run_id = $1 AND attempt = $2 AND outcome IS NULL AND ($4::text IS NULL OR sha = $4)`,
-      [runId, current, change.state === "retryable" ? "failed" : change.state,
+      [runId, current, change.state === "retryable" ? (change.proposed ? "proposed" : "failed") : change.state,
         "attempt" in change ? change.sha : null]);
     if (finish.rowCount !== 1) return false;
   } else if ("attempt" in change || (run.state !== "queued" && run.state !== "retryable")) {
@@ -146,6 +146,9 @@ export function taskStore(pool: Pool) {
     claim: (a: Attempt) => changeRun(a, { state: "running", attempt: a.attempt, sha: a.sha }),
     retry: (a: Attempt, canRetry?: () => boolean) =>
       changeRun(a, { state: "retryable", attempt: a.attempt, sha: a.sha }, canRetry),
+    propose: (a: Attempt, canAdvance: () => boolean) => a.attempt === 0
+      ? changeRun(a, { state: "retryable", attempt: 0, sha: a.sha, proposed: true }, canAdvance)
+      : Promise.resolve(false),
     cancelAttempt: (a: Attempt) => changeRun(a, { state: "cancelled", attempt: a.attempt, sha: a.sha }),
     cancel: (ref: RunRef) => changeRun(ref, { state: "cancelled" }),
     async finish(a: Attempt, outcome: Outcome, canSucceed?: () => boolean) {

@@ -1,6 +1,6 @@
 # 共通実行インターフェース
 
-管理側の `createHarnesses` に `codex-acp`、`kiro-cli`、`kiro-crew` のうち利用可能なドライバーだけを登録する。利用者が指定できるものは `harness` と空でない `instruction`（UTF-8 で 8,192 バイトまで）。実行コマンド、接続先、費用設定、環境変数は管理側が決める。
+管理側の `createHarnesses` に `codex-acp`、`kiro-cli`、`kiro-crew`、`ollama` のうち利用可能なドライバーだけを登録する。利用者が指定できるものは `harness` と空でない `instruction`（UTF-8 で 8,192 バイトまで）。実行コマンド、接続先、費用設定、環境変数は管理側が決める。
 
 `dispatch` は 1 回の試行に対応する。呼び出し側は試行を確保し、SHA、作成済み Sandbox の UID、期限と停止シグナルを渡す。
 

@@ -7,7 +7,7 @@ import {
 import type { ReviewRun } from "../../poc/web/types.ts";
 import { useLocale } from "./locale.tsx";
 
-export const harnesses = { "codex-acp": "Codex ACP", "kiro-cli": "Kiro CLI", "kiro-crew": "Kiro Crew" };
+export const harnesses = { "codex-acp": "Codex ACP", "kiro-cli": "Kiro CLI", "kiro-crew": "Kiro Crew", ollama: "Ollama" };
 export const short = (id: string) => id.slice(0, 7);
 
 export function Status({ run }: { run: ReviewRun }) {

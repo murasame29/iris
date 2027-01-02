@@ -28,7 +28,7 @@ export function createSession(pool: Pool, check = checkFixture) {
 
   // This Hono instance is private to the local fixture session. It has no listener.
   const app = createApp({
-    ownerId, store, enabledHarnesses: harnessIds, review: evidence.read,
+    ownerId, store, enabledHarnesses: harnessIds.filter(id => id !== "ollama"), review: evidence.read,
     async authenticate() { return ownerId; },
     async authorize(c) {
       return c.ownerId === ownerId && c.taskId === active?.taskId
@@ -178,7 +178,7 @@ export function createSession(pool: Pool, check = checkFixture) {
     if (closed || active || runs.length >= 20 || (sample && runs.length > 0) || !input || typeof input !== "object"
         || Object.keys(input).some(k => !["harness", "instruction", "scenario", "taskId"].includes(k))) return;
     const { harness, instruction, scenario, taskId = randomUUID() } = input;
-    if (!isHarnessRequest({ harness, instruction }) || !["direct", "retry"].includes(scenario)) return;
+    if (harness === "ollama" || !isHarnessRequest({ harness, instruction }) || !["direct", "retry"].includes(scenario)) return;
     const previous = latest(taskId);
     if (input.taskId !== undefined && !previous) return;
     const id = randomUUID();

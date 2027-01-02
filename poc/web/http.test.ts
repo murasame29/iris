@@ -64,7 +64,7 @@ test("fixture API accepts only bounded instructions and server-known modes", asy
   const { send, calls } = await browser();
   for (const data of [[], null, 1, { ...valid, sample: true }, { ...valid, sample: false },
     { ...valid, taskId: "task-1", sample: true }, { ...valid, command: "x" }, { ...valid, scenario: "live" },
-    { ...valid, harness: "other" }, { ...valid, instruction: " " }, { ...valid, taskId: "../a" }]) {
+    { ...valid, harness: "ollama" }, { ...valid, harness: "other" }, { ...valid, instruction: " " }, { ...valid, taskId: "../a" }]) {
     assert.equal((await send(data)).status, 400);
   }
   assert.equal((await send({ ...valid, instruction: "a".repeat(17000) })).status, 413);

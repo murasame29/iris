@@ -1,5 +1,5 @@
 // Only the manager registers drivers. A Run cannot supply a command, URL, environment or billing policy.
-export const harnessIds = Object.freeze(["codex-acp", "kiro-cli", "kiro-crew"] as const);
+export const harnessIds = Object.freeze(["codex-acp", "kiro-cli", "kiro-crew", "ollama"] as const);
 export type HarnessId = typeof harnessIds[number];
 export type HarnessRequest = { harness: HarnessId; instruction: string };
 

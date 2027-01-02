@@ -1,6 +1,6 @@
 import type { Attempt, taskStore } from "../../packages/tasks/store.ts";
 
-type Step = boolean | "retry";
+type Step = boolean | "retry" | "proposed";
 
 export type Adapter = {
   // Provision only. Even after abort, return the created UID or roll back before rejecting.
@@ -12,7 +12,7 @@ export type Adapter = {
 
 export type Options = {
   store: Pick<ReturnType<typeof taskStore>, "claim" | "getRun" | "finish" | "cancelAttempt">
-    & Partial<Pick<ReturnType<typeof taskStore>, "retry">>;
+    & Partial<Pick<ReturnType<typeof taskStore>, "retry" | "propose">>;
   authorize(attempt: Attempt, signal: AbortSignal): Promise<boolean>;
   sandbox: Adapter;
   deadline: number; // Unix milliseconds
@@ -129,6 +129,10 @@ export async function execute(input: Attempt, options: Options): Promise<Result>
     if ((result && !await permitted()) || stopped()) return await cancel();
     // The store evaluates the guard under the Run lock and again just before COMMIT.
     const canAdvance = () => !stopped();
+    if (result === "proposed" && attempt === 0 && store.propose) {
+      if (await store.propose(run, canAdvance) === true) return "retryable";
+      return stopped() ? await cancel() : "failed";
+    }
     if (result === "retry" && attempt < 2 && store.retry) {
       if (await store.retry(run, canAdvance) === true) return "retryable";
       return stopped() ? await cancel() : "failed";

@@ -37,7 +37,7 @@ test("the manager snapshots allowed drivers, omits raw outputs and never falls b
   }
   assert.deepEqual(calls, harnessIds);
   assert.deepEqual(phases, ["starting", "editing", "verifying", "starting", "editing", "verifying",
-    "starting", "editing", "reviewing", "verifying"]);
+    "starting", "editing", "reviewing", "verifying", "starting", "editing", "verifying"]);
   assert.equal(await createHarnesses({ "kiro-cli": offline }).dispatch(request(), hooks), "unavailable");
 });
 

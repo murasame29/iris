@@ -42,7 +42,7 @@ export function Composer({ create, busy, submit, initial }: {
       <div className="controls">
         <label className="choice"><Terminal /><select value={harness} aria-label={t("ハーネス", "Harness")}
           onChange={e => choose(e.target.value as Start["harness"])}>
-          {Object.entries(harnesses).map(([key, option]) => <option value={key} key={key}>{option}</option>)}
+          {Object.entries(harnesses).filter(([id]) => id !== "ollama").map(([key, option]) => <option value={key} key={key}>{option}</option>)}
         </select><ChevronDown /></label>
         <button className="retry" type="button" aria-pressed={retry} onClick={() => setRetry(!retry)}
           title={t("一度失敗する修正を入れてから再修正します", "Try an incorrect fix before the final correction")}>

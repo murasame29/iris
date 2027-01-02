@@ -278,3 +278,21 @@ test("PostgreSQL persistence and concurrent workers", { skip: !url && "set IRIS_
     });
   });
 });
+
+test("a new edit records a proposal separately from a failed test", {
+  skip: !process.env.IRIS_TEST_DATABASE_URL && "set IRIS_TEST_DATABASE_URL",
+}, async () => withTestDatabase(async pool => {
+  const store = taskStore(pool);
+  const request = { harness: "ollama", instruction: "Clarify the heading" } as const;
+  assert.ok(await store.createTask(ref.ownerId, ref.taskId));
+  assert.ok(await store.createRun(ref, base.sha, request));
+  assert.deepEqual(await store.getRequest(ref), request);
+  assert.ok(await store.claim(base));
+  assert.ok(!await store.propose({ ...base, sha: "c".repeat(40) }, () => true));
+  assert.ok(await store.propose(base, () => true));
+  assert.equal((await pool.query("SELECT outcome FROM iris_attempts")).rows[0].outcome, "proposed");
+  const edit = { ...ref, attempt: 1, sha: "b".repeat(40) };
+  assert.ok(await store.claim(edit));
+  assert.ok(!await store.propose(edit, () => true));
+  assert.ok(await store.finish(edit, "succeeded"));
+}));

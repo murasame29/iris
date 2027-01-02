@@ -20,7 +20,7 @@ const identifier = (s: unknown): s is string => typeof s === "string" && /^[a-zA
 function input(data: Record<string, unknown>): Start | undefined {
   if (Object.hasOwn(data, "sample")) return;
   const { taskId, scenario, ...request } = data;
-  if (!isHarnessRequest(request) || (scenario !== "direct" && scenario !== "retry")
+  if (!isHarnessRequest(request) || request.harness === "ollama" || (scenario !== "direct" && scenario !== "retry")
       || (taskId !== undefined && !identifier(taskId))) return;
   return { ...request, scenario, taskId };
 }
