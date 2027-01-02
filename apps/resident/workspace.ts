@@ -70,7 +70,7 @@ function review(value: unknown, base: string, head: string): asserts value is Re
 
 type Open = {
   repo: Repository; git: Git; head: string; stop: AbortController;
-  path?: string; read?: string; proposal?: string; busy?: boolean;
+  path?: string; read?: string; proposal?: string; busy?: Promise<void>;
 };
 
 // Only this end has credentials. No RPC can supply a URL, command, configuration or source for inference.
@@ -132,9 +132,12 @@ export function localTools(names: string[], kiro: boolean, call: Call,
     check(entry);
     if (method === "tools.close") {
       shape(body, ["id"]);
-      entry.stop.abort();
-      entry.git.close();
+      // A cancelled RPC returns before the driver has necessarily reaped its child.
+      // Retire the handle first and acknowledge close only after local cleanup.
       work.delete(id);
+      entry.stop.abort();
+      await entry.busy;
+      entry.git.close();
       return true;
     }
     const keys = ["id", "repoId", "sha"];
@@ -147,7 +150,8 @@ export function localTools(names: string[], kiro: boolean, call: Call,
     const { git, repo, head } = entry;
     check(!entry.busy && body.repoId === repo.id && body.sha === head && (!model || !modeling));
     const until = AbortSignal.any([signal, entry.stop.signal]);
-    entry.busy = true;
+    const done = Promise.withResolvers<void>();
+    entry.busy = done.promise;
     if (model) modeling = true;
     try {
       if (method === "tools.review") {
@@ -209,8 +213,9 @@ export function localTools(names: string[], kiro: boolean, call: Call,
       entry.proposal = proposal.text;
       return { kind: "replacement", text: proposal.text };
     } finally {
-      entry.busy = false;
+      entry.busy = undefined;
       if (model) modeling = false;
+      done.resolve();
     }
   }
 

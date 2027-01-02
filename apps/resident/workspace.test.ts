@@ -16,7 +16,7 @@ const input = (harness: "kiro-cli" | "ollama" = "ollama", sha = repo.sha): Input
 const allowed = async () => true;
 const failure = { message: "Workspace operation denied" };
 
-async function setup(optIn = false, framed = false) {
+async function setup(optIn = false, framed = false, cleanup?: Promise<void>) {
   const state = { permitted: true, started: 0, prompts: 0, closed: 0, opens: 0, commits: 0, current: 0,
     pause: false, tamper: false, wrongFile: false, skip: false, leak: false, source: original };
   const trace: { method: string; body: unknown }[] = [];
@@ -34,6 +34,7 @@ async function setup(optIn = false, framed = false) {
       if (state.pause) {
         entered.resolve(req.signal);
         await new Promise<void>(resolve => req.signal.addEventListener("abort", () => resolve(), { once: true }));
+        await cleanup;
       }
       return { kind: "replacement", text: state.leak ? "ghp_" + "Z".repeat(36) : file.source + "New note\n" };
     },
@@ -206,6 +207,25 @@ test("cancellation and disconnect stop a pending local driver and release every 
     assert.equal(state.closed, 1);
     await assert.rejects(local.handle("tools.list", {}, signal), failure);
   }
+});
+
+test("closing a cancelled framed request waits for local driver cleanup before releasing Git", async t => {
+  const cleanup = Promise.withResolvers<void>();
+  const { local, deps, state, file, stop, entered, workspace } = await setup(false, true, cleanup.promise);
+  t.after(async () => { cleanup.resolve(); stop.abort(); await local.close(); });
+  state.pause = true;
+  const run = new AbortController();
+  const pending = deps.ollama(file, allowed).run({ ...input(), signal: run.signal });
+  const driver = await entered.promise;
+  run.abort();
+  await assert.rejects(pending, failure);
+  const closing = workspace.close();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.ok(driver.aborted);
+  assert.equal(state.closed, 0);
+  cleanup.resolve();
+  await closing;
+  assert.equal(state.closed, 1);
 });
 
 test("the bridge bounds live Git workspaces and terminates the session after access is lost", async () => {
