@@ -73,6 +73,7 @@ spec:
                 type: string
               maxRepairs:
                 default: 1
+                description: 未指定なら 1。0 を明示すると修正を行わない。
                 format: int32
                 maximum: 1
                 minimum: 0

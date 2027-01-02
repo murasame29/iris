@@ -169,3 +169,18 @@ func build(run *irisv1.Run, attempt int32, profile Profile) *unstructured.Unstru
 	}
 	return obj
 }
+
+// Ready は Sandbox が削除中でなく、Ready 条件が True かを返す。
+func Ready(obj *unstructured.Unstructured) bool {
+	if obj.GetDeletionTimestamp() != nil {
+		return false
+	}
+	conditions, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
+	for _, c := range conditions {
+		m, ok := c.(map[string]any)
+		if ok && m["type"] == "Ready" && m["status"] == "True" {
+			return true
+		}
+	}
+	return false
+}

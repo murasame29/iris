@@ -309,6 +309,11 @@ func (in *RunList) DeepCopyObject() runtime.Object {
 func (in *RunSpec) DeepCopyInto(out *RunSpec) {
 	*out = *in
 	in.Deadline.DeepCopyInto(&out.Deadline)
+	if in.MaxRepairs != nil {
+		in, out := &in.MaxRepairs, &out.MaxRepairs
+		*out = new(int32)
+		**out = **in
+	}
 	if in.CI != nil {
 		in, out := &in.CI, &out.CI
 		*out = new(CISpec)

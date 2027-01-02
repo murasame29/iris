@@ -48,8 +48,27 @@ func sandboxExists(c client.Client, name string) bool {
 	return err == nil
 }
 
+// markReady は Agent Sandbox Controller の代わりに Sandbox の Ready 条件を付ける。
+func markReady(t *testing.T, c client.Client, name string) {
+	t.Helper()
+	var sb *unstructured.Unstructured
+	eventually(t, name+" の Sandbox が作られる", func() bool {
+		var err error
+		sb, err = (&sandbox.Manager{Client: c}).Get(context.Background(), "default", name)
+		return err == nil
+	})
+	sb.Object["status"] = map[string]any{"conditions": []any{map[string]any{
+		"type": "Ready", "status": "True", "reason": "DependenciesReady", "message": "test",
+		"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
+	}}}
+	if err := c.Status().Update(context.Background(), sb); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func waitRunning(t *testing.T, c client.Client, name string) *irisv1.Run {
 	t.Helper()
+	markReady(t, c, sandbox.Name(name, 0))
 	var run *irisv1.Run
 	eventually(t, name+" が Running になる", func() bool {
 		run = getRun(t, c, name)
