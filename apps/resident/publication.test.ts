@@ -7,6 +7,7 @@ import { submitGitHub } from "../../packages/internal-git/publish.ts";
 import { openRepository } from "../../packages/internal-git/repository.ts";
 import { fixture, git, mockGitHub, original, token } from "../../packages/internal-git/test-origin.ts";
 import { withTestDatabase } from "../../packages/tasks/test-database.ts";
+import { history } from "../../poc/flowers/history.ts";
 import { kiroGoalEditor } from "../../poc/harness/goal.ts";
 import { host } from "../../poc/web/http.ts";
 import type { ReviewRun } from "../../poc/web/types.ts";
@@ -36,7 +37,7 @@ for (const mode of ["single", "goal", "stalled"] as const) test("resident edit t
   const appHeaders = { host, origin, "content-type": "application/json" };
   let credentials = 0;
   const removed = new Set<string>();
-  await withTestDatabase(async pool => {
+  await withTestDatabase(async (pool, connect) => {
     const bridge = control(pool, revision, "index");
     const app = residentApp(bridge.active, async () => true, "index");
     const [client, server] = duplexPair();
@@ -100,6 +101,7 @@ for (const mode of ["single", "goal", "stalled"] as const) test("resident edit t
         assert.equal(run.checks.length, 1);
         assert.equal(removed.size, 2);
         assert.equal((await pool.query("SELECT FROM iris_reviews")).rowCount, 0);
+        assert.equal((await pool.query("SELECT FROM iris_review_goals")).rowCount, 0);
         assert.deepEqual(pushes, []);
         assert.equal(credentials, 0);
         return;
@@ -113,6 +115,12 @@ for (const mode of ["single", "goal", "stalled"] as const) test("resident edit t
       }
       assert.equal(run.state, "succeeded");
       assert.equal(removed.size, 3);
+      const fresh = connect();
+      try {
+        const [archived] = await history(fresh, [repo]);
+        assert.ok(archived.archived && archived.readOnly);
+        assert.deepEqual(archived.goal, run.goal);
+      } finally { await fresh.end(); }
       assert.ok(run.publishHead && run.headSha && run.patch?.includes(guided ? "+Last line" : "+新しい文章"));
       const head = run.publishHead, sha = run.headSha;
       const posts = mockGitHub(t, source, { repo: repo.name, repoId: repo.id, branch: repo.branch, baseSha: repo.sha, sha, head });

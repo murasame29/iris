@@ -1,3 +1,4 @@
+import { completedGoal } from "../harness/goal.ts";
 import type { Pool } from "pg";
 import { publicationResult, type PublicationRow } from "../../packages/internal-git/publications.ts";
 import { approvedRefs } from "../../packages/internal-git/submission.ts";
@@ -5,6 +6,7 @@ import type { Repository } from "../../packages/repositories/github.ts";
 import type { ReviewRun } from "../web/types.ts";
 
 type Saved = PublicationRow & {
+  summary: string | null; criteria: string[] | null; turns: number | null; checked_translation: boolean | null;
   id: string; task_id: string; harness: "ollama" | "kiro-cli"; instruction: string; initial: string;
   repo_id: number; repo: string; branch: string; path: string; base_sha: string; parent_sha: string | null;
   input_sha: string; sha: string; patch: string; baseline_uid: string; ci_run_id: string;
@@ -23,6 +25,7 @@ export async function history(pool: Pool, repos: Repository[]): Promise<ReviewRu
        i.repo_id::float8 AS repo_id, i.repo, i.branch, i.path, i.base_sha, i.parent_sha,
        s.input_sha, s.baseline_uid, s.before_passed, s.tests::int AS tests, v.sha, v.ci_run_id, v.patch,
        v.ci_job_id, v.workflow_sha, coalesce(approval.local_approval, false) AS approved,
+       g.summary, g.criteria, g.turns, g.checked_translation,
        p.status, p.head, p.pull_number::float8 AS pull_number
      FROM iris_tasks t
      JOIN iris_runs r ON r.task_id = t.id
@@ -32,6 +35,7 @@ export async function history(pool: Pool, repos: Repository[]): Promise<ReviewRu
      JOIN iris_sandbox_runs s ON (s.run_id, s.sha, s.ci_run_id, s.workflow_sha, s.tests)
        = (v.run_id, v.sha, v.ci_run_id, v.workflow_sha, v.tests)
        AND s.input_sha = coalesce(i.parent_sha, i.base_sha)
+     LEFT JOIN iris_review_goals g ON g.run_id = s.run_id AND r.harness = 'kiro-cli'
      LEFT JOIN LATERAL (
        SELECT bool_or(a.id = r.id) AS local_approval, bool_or(a.id = 'publish-' || r.id) AS publication
        FROM iris_draft_approvals a
@@ -53,6 +57,7 @@ export async function history(pool: Pool, repos: Repository[]): Promise<ReviewRu
     id: row.id, taskId: row.task_id, runtime: "flowers", persistent: true, archived: true, readOnly: true,
     sample: false, scenario: "direct", state: "succeeded", approved: row.approved,
     harness: row.harness, instruction: row.instruction,
+    ...(row.turns !== null && { goal: completedGoal(row.summary, row.criteria, row.turns, row.checked_translation) }),
     title: Array.from(row.initial.trim().replace(/\s+/gu, " ")).slice(0, 60).join(""),
     repository: { id: row.repo_id, name: row.repo, branch: row.branch, path: row.path },
     baseSha: row.base_sha, headSha: row.sha, patch: row.patch,

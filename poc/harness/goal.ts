@@ -30,6 +30,13 @@ function plan(value: unknown): Plan {
   return { summary, criteria };
 }
 
+// Revalidate before storing and restoring. No model replies, tool output or intermediate file is retained.
+export function completedGoal(summary: unknown, criteria: unknown, turn: unknown, checkedTranslation: unknown): GoalProgress {
+  requireValue(typeof turn === "number" && Number.isSafeInteger(turn) && turn >= 3 && turn <= limit
+    && typeof checkedTranslation === "boolean");
+  return { ...plan({ summary, criteria }), stage: "met", turn, limit, ...(checkedTranslation && { remaining: 0 }) };
+}
+
 // An operator callback can report progress, never change the original instruction or the turn budget.
 export function goalStep(value: unknown, previous?: GoalProgress, terminal = false): GoalProgress {
   const next = value as GoalProgress;

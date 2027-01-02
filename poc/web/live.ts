@@ -16,7 +16,7 @@ import { checkSource, CleanupError } from "../ci/isolated.ts";
 import { history } from "../flowers/history.ts";
 import { functional, workflowSha as sandboxSha, type Flowers } from "../flowers/runtime.ts";
 import type { Report } from "../ci/verify.ts";
-import { kiroGoalEditor, type Observe } from "../harness/goal.ts";
+import { completedGoal, kiroGoalEditor, type GoalProgress, type Observe } from "../harness/goal.ts";
 import { remainingEnglish, wholeEnglish } from "../harness/english.ts";
 import { containsCredential, kiroEditor } from "../harness/kiro-edit.ts";
 import { ollamaEditor } from "../harness/ollama-edit.ts";
@@ -45,7 +45,7 @@ type Work = { ref: RunRef; stop: AbortController; done: Promise<void> };
 const localSha = createHash("sha1").update(readFileSync(new URL("../ci/isolated.ts", import.meta.url))).digest("hex");
 const target = (r: Repository) => ({ repoId: r.id, repo: r.name, branch: r.branch, baseSha: r.sha });
 
-type SandboxRecord = { inputSha: string; baselineUid: string; editorUid: string; passed: number };
+type SandboxRecord = { inputSha: string; baselineUid: string; editorUid: string; passed: number; goal?: GoalProgress };
 
 // A session that stops while either INSERT is blocked must not leave a review for the next session.
 async function saveReview(pool: Pool, review: Review, sandbox: SandboxRecord | undefined,
@@ -68,6 +68,14 @@ async function saveReview(pool: Pool, review: Review, sandbox: SandboxRecord | u
           ci_run_id, workflow_sha, tests, before_passed) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
         [review.runId, sandbox.inputSha, sha, sandbox.baselineUid, sandbox.editorUid,
           ci.runId, ci.workflowSha, ci.tests, sandbox.passed]);
+      if (sandbox.goal) {
+        const { stage, summary, criteria, turn, remaining } = sandbox.goal;
+        if (stage !== "met" || (remaining !== undefined && remaining !== 0)) throw Error();
+        const goal = completedGoal(summary, criteria, turn, remaining === 0);
+        await client.query(
+          `INSERT INTO iris_review_goals (run_id, summary, criteria, turns, checked_translation)
+           VALUES ($1,$2,$3,$4,$5)`, [review.runId, goal.summary, goal.criteria, goal.turn, remaining === 0]);
+      }
     }
     // Recheck after lock waits. This callback only queries the catalog, never the connection pool.
     if (!await allowed()) throw Error("Review no longer authorized");
@@ -377,7 +385,7 @@ export async function liveSession(pool: Pool, names: string[], kiro: boolean, si
         const before = run.checks[0];
         if (!editorUid || run.checks.length !== 2 || before.attempt !== 0
             || before.sha !== inputSha || before.tests !== last.tests || cleanupFailed) throw Error();
-        proof = { inputSha, baselineUid: before.runId, editorUid, passed: before.passed };
+        proof = { inputSha, baselineUid: before.runId, editorUid, passed: before.passed, goal: run.goal };
       }
       await saveReview(pool, { ...ref, attempt: 1, baseSha: repo.sha, sha: head, patch: review.patch, ci },
         proof, () => access(stop), stop);

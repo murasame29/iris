@@ -5,7 +5,7 @@ import { createAdaptorServer } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { Pool } from "pg";
-import { migrateDatabase } from "../../poc/flowers/database.ts";
+import { migrateDatabase, schemaVersion } from "../../poc/flowers/database.ts";
 import { host, port } from "../../poc/web/http.ts";
 import { control, type Active } from "./control.ts";
 import { socketPath } from "./link.ts";
@@ -73,7 +73,7 @@ async function main() {
   pg.on("connect", client => client.on("error", halt));
   const local = createServer(bridge.attach);
   const app = residentApp(bridge.active, async () => {
-    const result = await pg.query("SELECT 1 FROM iris_migrations WHERE version = 8");
+    const result = await pg.query("SELECT 1 FROM iris_migrations WHERE version = $1", [schemaVersion]);
     return result.rowCount === 1 && local.listening;
   }, index);
   const web = createAdaptorServer({ fetch: app.fetch, overrideGlobalObjects: false });
