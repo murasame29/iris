@@ -16,18 +16,32 @@ const signal = new AbortController().signal;
 const repoPath = "/repos/" + fullName;
 const refPath = repoPath + "/git/ref/heads/" + meta.default_branch;
 
-function setup() {
+const graph = {
+  data: {
+    viewer: { databaseId: user.id, login: user.login },
+    repository: {
+      databaseId: meta.id, name: meta.name, nameWithOwner: fullName,
+      owner: { __typename: meta.owner.type, databaseId: meta.owner.id, login: meta.owner.login },
+      visibility: "PUBLIC", isPrivate: false, isArchived: false, isDisabled: false, isFork: false,
+      viewerPermission: "READ", defaultBranchRef: { name: meta.default_branch, target: { __typename: "Commit", oid: sha } },
+    },
+  },
+};
+
+function setup(query?: (signal: AbortSignal) => Promise<string>) {
   const calls: string[][] = [];
   const data: Record<string, unknown> = { "/user": user, [repoPath]: meta, [refPath]: head };
+  const live = structuredClone(graph);
   const names = [fullName];
-  const catalog = githubCatalog(names, async args => {
+  const catalog = githubCatalog(names, async (args, signal) => {
     calls.push(args);
+    if (args[1] === "graphql") return query ? query(signal) : JSON.stringify(live);
     return JSON.stringify(data[args.at(-1)!]);
   });
-  return { data, calls, names, ...catalog };
+  return { data, live, calls, names, ...catalog };
 }
 
-test("only configured github.com GET routes are used and only the pinned public DTO is exposed", async () => {
+test("list uses configured GET routes and current uses one read-only query with pinned string variables", async () => {
   const { list, current, names, calls } = setup();
   names[0] = "other/repo";
   assert.equal(await current(expected, signal), false);
@@ -37,13 +51,19 @@ test("only configured github.com GET routes are used and only the pinned public 
   assert.ok(Object.isFrozen(repos[0]));
   assert.equal(await current({ ...repos[0] }, signal), true);
   const paths = ["/user", repoPath, refPath, "/user"];
-  assert.deepEqual(calls, [...paths, ...paths].map(path => ["api", "--hostname", "github.com", "--method", "GET",
+  assert.deepEqual(calls.slice(0, 4), paths.map(path => ["api", "--hostname", "github.com", "--method", "GET",
     "-H", "Accept: application/vnd.github+json", "-H", "X-GitHub-Api-Version: 2026-03-10", path]));
+  const query = calls[4][7];
+  assert.deepEqual(calls[4], ["api", "graphql", "--hostname", "github.com", "--method", "POST",
+    "-f", query, "-f", "owner=Lab", "-f", "name=Example"]);
+  assert.match(query, /^query=query IrisCurrent\(\$owner: String!, \$name: String!\)/);
+  assert.match(query, /repository\(owner: \$owner, name: \$name\)/);
+  assert.doesNotMatch(query, /mutation|Lab|Example|private-user|never-publish/);
   for (const changed of [{ id: 1 }, { ownerId: "1" }, { name: "https://untrusted.invalid/" },
     { canPush: true }, { branch: "heads/main" }, { sha: "2".repeat(40) }]) {
     assert.equal(await current({ ...expected, ...changed }, signal), false);
   }
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 5);
 });
 
 test("invalid, duplicate or excessive server configuration is rejected before any lookup", async () => {
@@ -71,12 +91,55 @@ test("a changed login, user ID, repo ID, owner, access or default branch revokes
     const [repo] = await list(signal);
     const original = data[path] as object;
     data[path] = { ...original, ...field };
-    assert.equal(await current(repo, signal), false);
+    await assert.rejects(list(signal), /could not be verified/);
     const after = calls.length;
     data[path] = original;
     assert.equal(await current(repo, signal), false);
     await assert.rejects(list(signal), /could not be verified/);
     assert.equal(calls.length, after);
+  }
+});
+
+test("current rejects partial data, errors, changed identities, lost access and invalid branch targets", async () => {
+  const { viewer, repository: r } = graph.data;
+  const ref = r.defaultBranchRef;
+  const invalid = [
+    { ...graph, errors: [{ message: "ghu_private" }] }, { data: null }, { data: { viewer } },
+    { data: { repository: r } }, { data: { repository: r, viewer: { ...viewer, databaseId: 18 } } },
+    { data: { repository: r, viewer: { ...viewer, login: "other" } } },
+    ...[
+      { databaseId: 78 }, { name: "Renamed" }, { nameWithOwner: "Other/Example" },
+      { owner: null }, { owner: { ...r.owner, databaseId: 43 } }, { owner: { ...r.owner, login: "Other" } },
+      { owner: { ...r.owner, __typename: "User" } }, { isArchived: true }, { isDisabled: true },
+      { isFork: true }, { isPrivate: true }, { visibility: "INTERNAL" }, { isPrivate: undefined },
+      { viewerPermission: null }, { viewerPermission: "OTHER" }, { defaultBranchRef: null },
+      { defaultBranchRef: { ...ref, name: "main" } }, { defaultBranchRef: { ...ref, target: null } },
+      { defaultBranchRef: { ...ref, target: { ...ref.target, __typename: "Tag" } } },
+      ...["0".repeat(40), sha.slice(1), "X".repeat(40)].map(oid =>
+        ({ defaultBranchRef: { ...ref, target: { ...ref.target, oid } } })),
+    ].map(change => ({ data: { viewer, repository: { ...r, ...change } } })),
+    { ...graph, extra: "x".repeat(256 * 1024) },
+  ];
+  for (const query of [...invalid.map(value => async () => JSON.stringify(value)),
+    async () => "ghu_private", async () => { throw Error("ghu_private"); }]) {
+    const { list, current, calls } = setup(query);
+    const [repo] = await list(signal);
+    assert.equal(await current(repo, signal), false);
+    assert.equal(await current(repo, signal), false);
+    await assert.rejects(list(signal), { message: "GitHub repository access could not be verified" });
+    assert.equal(calls.length, 5);
+  }
+});
+
+test("GraphQL permission levels match the REST push bit for individual and organization owners", async () => {
+  for (const [permission, push] of [["READ", false], ["TRIAGE", false], ["WRITE", true],
+    ["MAINTAIN", true], ["ADMIN", true]] as const) {
+    const { list, current, data, live } = setup();
+    data[repoPath] = { ...meta, owner: { ...meta.owner, type: "User" }, permissions: { pull: true, push } };
+    live.data.repository.owner.__typename = "User";
+    live.data.repository.viewerPermission = permission;
+    const [repo] = await list(signal);
+    assert.equal(await current(repo, signal), true);
   }
 });
 
@@ -96,17 +159,21 @@ test("malformed default branches never form a request and a tag or invalid HEAD 
 });
 
 test("HEAD and push rights must be refreshed explicitly, stale selections cannot be substituted", async () => {
-  const { list, current, data } = setup();
+  const { list, current, data, live } = setup();
   const [first] = await list(signal);
   data[refPath] = { ...head, object: { ...head.object, sha: "a".repeat(40) } };
+  live.data.repository.defaultBranchRef.target.oid = "a".repeat(40);
   assert.equal(await current(first, signal), false);
   assert.equal(await current({ ...first, sha: "a".repeat(40) }, signal), false);
   const [second] = await list(signal);
   assert.equal(await current(first, signal), false);
   assert.equal(await current(second, signal), true);
   data[repoPath] = { ...meta, permissions: { pull: true, push: true } };
+  live.data.repository.viewerPermission = "WRITE";
   assert.equal(await current(second, signal), false);
-  assert.equal((await list(signal))[0].canPush, true);
+  const [third] = await list(signal);
+  assert.equal(third.canPush, true);
+  assert.equal(await current(third, signal), true);
 });
 
 test("a switch after the metadata request or a later invalid entry cannot publish a partial list", async () => {
@@ -146,5 +213,37 @@ test("cancellation and a deadline stop even an unresponsive CLI without exposing
     async () => JSON.stringify({ ...user, extra: "x".repeat(256 * 1024) })]) {
     await assert.rejects(githubCatalog([fullName], read).list(signal), error =>
       error instanceof Error && !/ghu_private|private-user|never-publish/.test(String(error.stack)));
+  }
+});
+
+test("a concurrent list refresh invalidates a query for the old selection", async () => {
+  const answer = Promise.withResolvers<string>();
+  const { list, current, data } = setup(() => answer.promise);
+  const [repo] = await list(signal);
+  const pending = current(repo, signal);
+  data[refPath] = { ...head, object: { ...head.object, sha: "a".repeat(40) } };
+  await list(signal);
+  answer.resolve(JSON.stringify(graph));
+  assert.equal(await pending, false);
+});
+
+test("aborting a query denies this check while only a CLI timeout revokes the catalog", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const cancel of [true, false]) {
+    const controller = new AbortController();
+    const waiting = Promise.withResolvers<AbortSignal>();
+    const { list, current } = setup(async signal => {
+      waiting.resolve(signal);
+      return new Promise<string>(() => {});
+    });
+    const [repo] = await list(signal);
+    const pending = current(repo, controller.signal);
+    const passed = await waiting.promise;
+    if (cancel) controller.abort();
+    else t.mock.timers.tick(10_000);
+    assert.equal(await pending, false);
+    assert.equal(passed.aborted, true);
+    if (cancel) assert.deepEqual(await list(signal), [expected]);
+    else await assert.rejects(list(signal), /could not be verified/);
   }
 });
