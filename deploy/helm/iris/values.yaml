@@ -8,6 +8,9 @@ sandboxImage:
   repository: registry.k8s.io/e2e-test-images/busybox
   digest: sha256:a9155b13325b2abef48e71de77bb8ac015412a566829f621d06bfae5c699b1b9
 
+sandbox:
+  runtimeClassName: "" # 空のときはクラスタの既定ランタイムを使う。
+
 runNamespace: iris-runs
 ownerID: "" # GitHub の数値 ID を文字列で指定する。
 database:

@@ -62,6 +62,9 @@ spec:
             - {{ printf "--namespace=%s" $.Values.runNamespace | quote }}
             {{- if eq $component "controller" }}
             - {{ printf "--sandbox-image=%s" (include "iris.image" $.Values.sandboxImage) | quote }}
+            {{- with ($.Values.sandbox | default dict).runtimeClassName }}
+            - {{ printf "--sandbox-runtime-class=%s" . | quote }}
+            {{- end }}
             {{- if $.Values.gitea.url }}
             - {{ printf "--gitea-url=%s" $.Values.gitea.url | quote }}
           env:
@@ -78,6 +81,17 @@ spec:
             - name: work
               mountPath: /work
             {{- end }}
+          ports:
+            - name: probes
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
             {{- else }}
             - "--listen=:8080"
             - {{ printf "--owner-id=%s" (toString $.Values.ownerID) | quote }}
