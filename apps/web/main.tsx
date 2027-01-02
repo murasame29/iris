@@ -170,16 +170,26 @@ function App({ config, expired }: { config: Config; expired(): void }) {
     else void loop();
     return () => { active = false; clearTimeout(timer); };
   }, [working, runs.length, live, loaded]);
+  const pendingStart = useRef<{ payload: string; key: string } | undefined>(undefined);
   async function send(path: string, body: object) {
     if (busy) return false;
     setBusy(true);
     setError(false);
     try {
-      const response = await fetch(endpoint + path, { method: "POST", redirect: "error",
-        headers: { ...tabHeaders(), "content-type": "application/json" }, body: JSON.stringify(body) });
+      const payload = JSON.stringify(body);
+      const headers = { ...tabHeaders(), "content-type": "application/json" } as Record<string, string>;
+      if (live && !path) {
+        // Preserve this key across an ambiguous network failure. A confirmed new submission gets a fresh key.
+        if (pendingStart.current?.payload !== payload) pendingStart.current = { payload, key: crypto.randomUUID() };
+        headers["Idempotency-Key"] = pendingStart.current.key;
+      }
+      const response = await fetch(endpoint + path, { method: "POST", redirect: "error", headers, body: payload });
       if (response.status === 401 || response.status === 403) { expired(); return false; }
       if (!response.ok) throw Error();
-      if (response.status === 201) choose((await response.json()).id);
+      if (response.status === 201) {
+        choose((await response.json()).id);
+        pendingStart.current = undefined;
+      }
       close();
       return true;
     } catch {

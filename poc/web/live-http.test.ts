@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { host, localApp, type LiveService } from "./http.ts";
 
@@ -34,7 +35,7 @@ function setup() {
   };
   const post = (auth: Record<string, string>, data: unknown, headers = {}, path = "/runs") =>
     app.request(base + "/api" + path, {
-      method: "POST", headers: { ...origin, ...auth, "content-type": "application/json", ...headers },
+      method: "POST", headers: { ...origin, ...auth, "content-type": "application/json", "Idempotency-Key": randomUUID(), ...headers },
       body: JSON.stringify(data),
     });
   return { app, service, calls, exchange, credentials, post };
@@ -162,4 +163,30 @@ test("live starts accept exact targets and instructions and reject fixture flags
     { ...request, baseSha: "b".repeat(40) }]) {
     assert.equal((await post(own, data)).status, 409);
   }
+});
+
+test("replayed starts cannot launch a second model turn, including after an ambiguous response", async () => {
+  const { credentials, service, post } = setup();
+  const own = await credentials();
+  const key = { "Idempotency-Key": randomUUID() };
+  const body = { ...request, harness: "kiro-cli" };
+  const wait = Promise.withResolvers<string>();
+  let starts = 0;
+  service.start = async () => { starts++; return wait.promise; };
+  for (const invalid of ["", "duplicate", "0".repeat(36)]) {
+    assert.equal((await post(own, body, { "Idempotency-Key": invalid })).status, 400);
+  }
+  const accepted = post(own, body, key);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await post(own, body, key)).status, 409);
+  wait.resolve("run-1");
+  assert.equal((await accepted).status, 201);
+  assert.equal((await post(own, { ...body, instruction: "changed" }, key)).status, 409);
+  assert.equal((await post(own, body, key)).status, 409);
+  assert.equal(starts, 1);
+  service.start = async () => { starts++; throw Error(); };
+  const unknown = { "Idempotency-Key": randomUUID() };
+  assert.equal((await post(own, body, unknown)).status, 503);
+  assert.equal((await post(own, body, unknown)).status, 409);
+  assert.equal(starts, 2);
 });

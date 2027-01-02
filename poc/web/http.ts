@@ -51,6 +51,8 @@ export function localApp(service: Service | LiveService, index: string, launch?:
     throw Error("Invalid session configuration");
   }
   const app = new Hono();
+  // Scope reservations to the disposable session. Keep ambiguous starts reserved, including after completion.
+  const submissions = new Set<string>();
   const secret = randomBytes(32).toString("hex");
   const tab = "config" in service ? randomBytes(32).toString("hex") : undefined;
   app.onError((_e, c) => c.json({ error: "unavailable" }, 503));
@@ -105,7 +107,14 @@ export function localApp(service: Service | LiveService, index: string, launch?:
     if ("config" in service) {
       const request = liveInput(await c.req.json());
       if (!request) return c.body(null, 400);
+      const key = c.req.header("Idempotency-Key");
+      if (!key || !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(key)) {
+        return c.body(null, 400);
+      }
+      if (submissions.has(key) || submissions.size >= 20) return c.body(null, 409);
+      submissions.add(key);
       const id = await service.start(request);
+      if (!id) submissions.delete(key);
       return id ? c.json({ id }, 201) : c.body(null, 409);
     }
     const request = input(await c.req.json());
