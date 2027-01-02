@@ -1,0 +1,111 @@
+{{- if or (not .Values.runNamespace) (eq .Values.runNamespace .Release.Namespace) }}
+  {{- fail "runNamespace must be set and separate from the release namespace" }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString .Values.ownerID)) }}
+  {{- fail "ownerID must be a positive GitHub user ID" }}
+{{- end }}
+{{- if ne (empty .Values.gitea.url) (empty .Values.gitea.secretName) }}
+  {{- fail "set gitea.url and gitea.secretName together" }}
+{{- end }}
+{{- if and .Values.gitea.url (not (regexMatch "^https?://[^/@?#[:space:]]+(/[^?#[:space:]]*)?$" .Values.gitea.url)) }}
+  {{- fail "gitea.url must be an HTTP(S) base URL without credentials or query parameters" }}
+{{- end }}
+{{- range $component := list "controller" "api" }}
+{{- $name := printf "%s-%s" $.Release.Name $component }}
+{{- $labels := include "iris.selector" (dict "release" $.Release.Name "component" $component) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  replicas: 1
+  {{- if eq $component "controller" }}
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+        {{- if and (eq $component "controller") $.Values.gitea.url }}
+        fsGroup: 65532
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 256Mi
+        {{- end }}
+      containers:
+        - name: {{ $component }}
+          image: {{ include "iris.image" $.Values.image | quote }}
+          command: ["/{{ $component }}"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          args:
+            - {{ printf "--namespace=%s" $.Values.runNamespace | quote }}
+            {{- if eq $component "controller" }}
+            - {{ printf "--sandbox-image=%s" (include "iris.image" $.Values.sandboxImage) | quote }}
+            {{- with ($.Values.sandbox | default dict).runtimeClassName }}
+            - {{ printf "--sandbox-runtime-class=%s" . | quote }}
+            {{- end }}
+            {{- if $.Values.gitea.url }}
+            - {{ printf "--gitea-url=%s" $.Values.gitea.url | quote }}
+          env:
+            - name: TMPDIR
+              value: /work
+            - name: GIT_ALLOW_PROTOCOL
+              value: "http:https"
+            - name: GITEA_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.gitea.secretName | quote }}
+                  key: token
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            {{- end }}
+          ports:
+            - name: probes
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: probes
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: probes
+            {{- else }}
+            - "--listen=:8080"
+            - {{ printf "--owner-id=%s" (toString $.Values.ownerID) | quote }}
+          env:
+            - name: IRIS_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "database.secretName is required" $.Values.database.secretName | quote }}
+                  key: url
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: http
+            {{- end }}
+{{- end }}

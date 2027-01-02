@@ -1,13 +1,17 @@
 package main
 
 import (
+	"errors"
 	"flag"
+	"net/http"
 	"os"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	irisv1 "github.com/murasame29/iris/controlplane/api/v1alpha1"
@@ -51,7 +55,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	options := ctrl.Options{Scheme: scheme}
+	options := ctrl.Options{Scheme: scheme, HealthProbeBindAddress: ":8081"}
 	if *namespace != "" {
 		options.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{*namespace: {}}}
 	}
@@ -78,7 +82,29 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
+		log.Error(err, "liveness check")
+		os.Exit(1)
+	}
+	ctx := ctrl.SetupSignalHandler()
+	// 監視対象がまだ登録されていない空のキャッシュを同期済みと判定しない。
+	for name, obj := range map[string]client.Object{"runs": &irisv1.Run{}, "sandboxes": sandbox.Object()} {
+		informer, err := mgr.GetCache().GetInformer(ctx, obj)
+		if err != nil {
+			log.Error(err, "get informer", "resource", name)
+			os.Exit(1)
+		}
+		if err := mgr.AddReadyzCheck(name, func(*http.Request) error {
+			if !informer.HasSynced() {
+				return errors.New("cache has not synced")
+			}
+			return nil
+		}); err != nil {
+			log.Error(err, "readiness check", "resource", name)
+			os.Exit(1)
+		}
+	}
+	if err := mgr.Start(ctx); err != nil {
 		log.Error(err, "manager stopped")
 		os.Exit(1)
 	}
