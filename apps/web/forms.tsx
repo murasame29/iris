@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowUp, Check, ChevronDown, CircleCheck, GitBranch, GitCommitHorizontal, RotateCcw, Terminal, X,
+  ArrowUp, Check, ChevronDown, CircleCheck, GitBranch, GitCommitHorizontal, GitPullRequestDraft, RotateCcw, Terminal, X,
 } from "lucide-react";
-import type { ReviewRun, Start } from "../../poc/web/types.ts";
+import type { PublishRequest, ReviewRun, Start } from "../../poc/web/types.ts";
 import { useLocale } from "./locale.tsx";
 import { CopyButton, flowersChecks, flowersNotice, harnesses, short } from "./review.tsx";
 
@@ -114,5 +114,41 @@ export function Approval({ run, close, alert, enabled, approve }: {
       {run.approved ? <span className="plus"><CircleCheck />{t("承認済み", "Approved")}</span> :
         <button className="primary" disabled={!enabled || run.readOnly} onClick={approve}><Check />{run.persistent ? t("Iris で承認", "Approve in Iris") : t("ローカルで承認", "Approve locally")}</button>}
     </footer>
+  </Dialog>;
+}
+
+export function PublishDialog({ target, run, enabled, close, publish }: {
+  target: PublishRequest; run: ReviewRun; enabled: boolean; close(): void; publish(): void;
+}) {
+  const { t } = useLocale();
+  const [confirmed, setConfirmed] = useState(false);
+  const last = run.checks.at(-1);
+  return <Dialog title={t("Draft PR を作成", "Create draft PR")} close={close}>
+    <div className="publish-review">
+      <div className="publish-target"><GitBranch /><strong>{target.repo}</strong><code>{target.branch}</code></div>
+      <p>{t("あなたの GitHub アカウントで新しい公開ブランチを作り、この変更を Draft PR として提出します。",
+        "Your GitHub account will push a new public branch and open a draft PR with these changes.")}</p>
+      <div className="publish-change">
+        <code>{run.repository?.path}</code>
+        <code>{short(target.baseSha)} → {short(target.headSha)}</code>
+      </div>
+      {last && <div className="publish-checks"><CircleCheck />{last.passed}/{last.tests} · {flowersChecks(t, last.tests)}</div>}
+      <dl className="publish-head"><dt>{t("新規ブランチ", "New branch")}</dt><dd>{target.head}</dd></dl>
+      <details><summary>{t("SHA と検査 ID をすべて表示", "Show full SHAs and check ID")}</summary>
+        <dl><dt>{t("ベース SHA", "Base SHA")}</dt><dd>{target.baseSha}</dd>
+          <dt>{t("修正 SHA", "Head SHA")}</dt><dd>{target.headSha}</dd>
+          <dt>{t("検査 ID", "Check ID")}</dt><dd>{target.ciRunId}</dd></dl>
+      </details>
+      <p>{t("Draft PR の作成に失敗してもブランチは残る場合があります。GitHub Actions が起動する可能性があります。",
+        "The branch may remain if the PR fails. This action may trigger GitHub Actions.")}</p>
+      <label><input type="checkbox" checked={confirmed} disabled={!enabled} onChange={e => setConfirmed(e.target.checked)} />
+        {t("差分と提出先を確認し、この変更の公開を承認します。", "I reviewed the diff and target and approve publishing this change.")}</label>
+      {!enabled && <p role="alert">{t("最新の状態を確認できません。閉じて差分を確認してください。",
+        "The latest state could not be verified. Close this dialog and review the diff.")}</p>}
+      <footer><button className="secondary" onClick={close}>{t("キャンセル", "Cancel")}</button>
+        <button className="primary" disabled={!enabled || !confirmed} onClick={publish}><GitPullRequestDraft />
+          {t("プッシュして Draft PR を作成", "Push and create draft PR")}</button>
+      </footer>
+    </div>
   </Dialog>;
 }

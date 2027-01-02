@@ -19,7 +19,7 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
     return config.models.find(m => m === initial) ?? "";
   });
   const [restart, setRestart] = useState(false);
-  const previous = run?.state === "succeeded" && !run.approved ? run.headSha : undefined;
+  const previous = run?.state === "succeeded" && !run.approved && !run.publication ? run.headSha : undefined;
   const parentSha = restart ? undefined : previous;
   const baseSha = run?.baseSha ?? repo?.sha;
   const available = !!repo && !!path && repo.files.includes(path) && repo.sha === baseSha;
@@ -46,7 +46,9 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
     </div> : <>
       {flowers && <div className="flowers-info">
         <strong><Box />flowers · Agent Sandbox</strong>
-        {flowersNotice(t)} {t("GitHub への書き込みはありません。", "Nothing is written to GitHub.")}
+        {flowersNotice(t)} {config.allowDraftPR
+          ? t("GitHub に提出するには、差分を確認して別途承認してください。", "Publishing to GitHub requires a separate confirmation after review.")
+          : t("GitHub への書き込みはありません。", "Nothing is written to GitHub.")}
       </div>}
       <div className="live-fields">
         <label>{t("リポジトリ", "Repository")}
@@ -112,7 +114,7 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
   </form>;
 }
 
-export function LiveHelp({ flowers, persistent }: { flowers: boolean; persistent?: boolean }) {
+export function LiveHelp({ flowers, persistent, allowDraftPR }: { flowers: boolean; persistent?: boolean; allowDraftPR?: boolean }) {
   const { t } = useLocale();
   return <>
     {flowers ? <>
@@ -125,7 +127,9 @@ export function LiveHelp({ flowers, persistent }: { flowers: boolean; persistent
       "Ollama runs locally. Kiro CLI sends the entire public file and your instructions to Kiro and uses credits. Do not enter secrets. Models never switch automatically.")}</p>
     <p>{t("追加指示は各タスクの最新の実行から送れます。最新の変更が検査に合格し、まだ承認されていなければ、既定でその変更を引き継ぎます。元のファイルからやり直すこともできます。引き継いだ変更はモデルに送るファイルに含まれます。",
       "Send follow-ups from the latest run of a task. If the latest edit passed its checks and is still unapproved, the follow-up builds on it by default. You can also restart from the original file. The selected model receives the file with any edits you carry forward.")}</p>
-    {persistent ? <p>{t("指示、差分、検査結果、承認記録は flowers に残ります。再起動後は同じ利用者とリポジトリ、ブランチ、ベース SHA で成功した直近 20 件を閲覧できます。GitHub への書き込みはありません。",
+    {allowDraftPR ? <p>{t("「Iris で承認」は記録だけを保存します。「GitHub に提出…」では、確認後に本人の権限で新規ブランチを公開し、Draft PR を作成します。どちらか一方を選べます。提出結果は flowers に残ります。",
+      "Approve in Iris saves the review. Publish to GitHub opens a separate confirmation to push a new branch and create a draft PR as you. Choose one action per run. Publication results are saved on flowers.")}</p> :
+      persistent ? <p>{t("指示、差分、検査結果、承認記録は flowers に残ります。再起動後は同じ利用者とリポジトリ、ブランチ、ベース SHA で成功した直近 20 件を閲覧できます。GitHub への書き込みはありません。",
       "Instructions, diffs, checks and approvals persist on flowers. On restart you can view the last 20 successful runs for the same user, repository, branch and base SHA. Nothing is written to GitHub.")}</p> :
     <p>{t("下書きと承認はローカルのみで、GitHub への書き込みや PR の作成はありません。書き込み権限がない場合は、差分の確認と下書きのコピーができますが、承認はできません。",
       "Drafts and approvals stay local. Iris never pushes changes or opens a pull request on GitHub. Without write access you can review the diff and copy the draft, but cannot approve it.")}</p>}

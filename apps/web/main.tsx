@@ -3,10 +3,10 @@ import { createRoot } from "react-dom/client";
 import {
   Box, ChevronDown, CircleHelp, GitBranch, Languages, Laptop, Menu, Moon, PanelLeft, Plus, Search, Square, Sun, X,
 } from "lucide-react";
-import type { Config, ReviewRun } from "../../poc/web/types.ts";
+import type { Config, PublishRequest, ReviewRun } from "../../poc/web/types.ts";
 import { LocaleProvider, useLocale, type Locale } from "./locale.tsx";
 import { LiveComposer, LiveHelp } from "./live.tsx";
-import { Approval, Composer, Dialog } from "./forms.tsx";
+import { Approval, Composer, Dialog, PublishDialog } from "./forms.tsx";
 import { Conversation, harnesses, Review, type Tab } from "./review.tsx";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/jetbrains-mono";
@@ -118,13 +118,18 @@ function App({ config, expired }: { config: Config; expired(): void }) {
   const [runs, setRuns] = useState<ReviewRun[]>([]);
   const [selected, select] = useState("");
   const [error, setError] = useState<boolean | "sensitive">(false);
+  const [confirmation, confirm] = useState<{ id: string; target: PublishRequest }>();
+  const submitted = useRef(new Set<string>());
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
   const [dialog, setDialog] = useState<"new" | "approval" | "help" | undefined>();
   const request = useRef(0);
   const tasks = runs.filter((r, i) => runs.findIndex(t => t.taskId === r.taskId) === i);
-  const run = runs.find(r => r.id === selected) ?? runs[0];
+  const current = runs.find(r => r.id === selected) ?? runs[0];
+  // A lost HTTP reply is never a reason to re-enable a write while the list is stale.
+  const run = current?.publishHead && !current.publication && submitted.current.has(current.id)
+    ? { ...current, publication: { status: "pending" as const, head: current.publishHead } } : current;
   const repo = run?.repository ?? live?.repositories.find(r => r.id === repoId);
   const [owner, project] = (repo?.name ?? (live ? "GitHub/" : "iris-lab/add")).split("/");
   const history = runs.filter(r => r.taskId === run?.taskId);
@@ -197,7 +202,7 @@ function App({ config, expired }: { config: Config; expired(): void }) {
       close();
       return true;
     } catch {
-      setError(true);
+      if (!path.endsWith("/publish")) setError(true);
       return false;
     } finally { await refresh(); setBusy(false); }
   }
@@ -212,7 +217,22 @@ function App({ config, expired }: { config: Config; expired(): void }) {
     showNav ? t("サイドバーを閉じる", "Hide sidebar") : t("サイドバーを開く", "Show sidebar");
   const themeName = theme === "dark" ? t("ライトモードに切り替え", "Switch to light mode") : t("ダークモードに切り替え", "Switch to dark mode");
   const shown = tasks.filter(r => title(r).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
-  const canApprove = !busy && latest && !offline && !run?.readOnly;
+  const canApprove = !busy && latest && !offline && !run?.readOnly && !run?.publication;
+  const candidate: PublishRequest | undefined = live?.allowDraftPR && live.persistent && flowers && run?.repository
+    && !run.archived && !run.readOnly && !run.approved && !run.publication && latest && run.publishHead
+    && run.state === "succeeded" && run.headSha && run.patch && last?.success && last.sha === run.headSha
+    && last.tests > 0 && last.tests === last.passed ? {
+      action: "publish-draft", repoId: run.repository.id, repo: run.repository.name, branch: run.repository.branch,
+      baseSha: run.baseSha, headSha: run.headSha, ciRunId: last.runId, head: run.publishHead,
+    } : undefined;
+  const canPublish = !!candidate && canApprove && !working && !!confirmation && confirmation.id === run.id
+    && JSON.stringify(candidate) === JSON.stringify(confirmation.target);
+  function publish() {
+    if (!canPublish || !confirmation || submitted.current.has(confirmation.id)) return;
+    submitted.current.add(confirmation.id);
+    confirm(undefined);
+    void send("/" + confirmation.id + "/publish", confirmation.target);
+  }
   const inspect = (value: Tab) => {
     change(value);
     if (window.innerWidth <= 765) document.getElementById("review")?.scrollIntoView({ block: "start" });
@@ -294,6 +314,7 @@ function App({ config, expired }: { config: Config; expired(): void }) {
                 submit={input => send("", { ...input, taskId: run.taskId })} />}
           </section>
           <Review run={run} history={history} select={choose} tab={tab} change={change} expand={() => expand(!expanded)}
+            publish={candidate && !working ? () => confirm({ id: run.id, target: candidate }) : undefined}
             expanded={expanded} approve={() => setDialog("approval")} enabled={run.approved || canApprove || !!run.readOnly} />
         </div>}
     </main>
@@ -304,7 +325,7 @@ function App({ config, expired }: { config: Config; expired(): void }) {
     </Dialog>}
     {dialog === "help" && <Dialog title={flowers ? "flowers · Agent Sandbox" : live ? t("GitHub の編集について", "Editing GitHub files") :
       t("ローカル検証について", "About this local session")} close={close}>
-      {live ? <LiveHelp flowers={flowers} persistent={live.persistent} /> : <>
+      {live ? <LiveHelp flowers={flowers} persistent={live.persistent} allowDraftPR={live.allowDraftPR} /> : <>
       <p>{t("add.js の加算バグを直す固定課題です。どのハーネスを選んでも、同じ固定の修正案を使います。モデルや GitHub には接続しません。",
         "This fixture fixes an addition bug in add.js. All three harnesses use the same preset edit. No model or GitHub connection is used.")}</p>
       <p>{t("「再修正あり」では一度誤った修正を行い、次の修正でテストが成功します。差分は Git から復元し、テストは通信を遮断した Docker で実行します。",
@@ -313,6 +334,8 @@ function App({ config, expired }: { config: Config; expired(): void }) {
         "You can run up to 20 times per session. Stopping the server clears messages and history.")}</p>
       </>}
     </Dialog>}
+    {confirmation && <PublishDialog target={confirmation.target} run={run} enabled={canPublish}
+      close={() => confirm(undefined)} publish={publish} />}
     {dialog === "approval" && run && last && <Approval run={run} close={close} alert={alert} enabled={canApprove}
       approve={() => send("/" + run.id + "/approve", { headSha: run.headSha, ciRunId: last.runId })} />}
   </div>;

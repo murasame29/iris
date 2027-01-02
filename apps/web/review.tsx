@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Check, ChevronDown, ChevronRight, CircleCheck, CircleX, ClipboardCheck, Copy, Download,
-  FileCode2, GitCommitHorizontal, GitCompareArrows, GitPullRequestDraft, History, ListChecks,
+  ExternalLink, FileCode2, GitCommitHorizontal, GitCompareArrows, GitPullRequestDraft, History, ListChecks,
   LoaderCircle, Maximize2, Minimize2, Square, TriangleAlert, X,
 } from "lucide-react";
 import type { ReviewRun } from "../../poc/web/types.ts";
@@ -179,9 +179,9 @@ function Checks({ run, compact = false }: { run: ReviewRun; compact?: boolean })
 
 export type Tab = "changes" | "checks" | "history";
 
-export function Review({ run, history, select, tab, change, expand, expanded, approve, enabled }: {
+export function Review({ run, history, select, tab, change, expand, expanded, approve, enabled, publish }: {
   run: ReviewRun; history: ReviewRun[]; select(id: string): void;
-  tab: Tab; change(t: Tab): void; expand(): void; expanded: boolean; approve(): void; enabled: boolean;
+  tab: Tab; change(t: Tab): void; expand(): void; expanded: boolean; approve(): void; enabled: boolean; publish?(): void;
 }) {
   const { t, when } = useLocale();
   const last = run.checks.at(-1);
@@ -217,9 +217,11 @@ export function Review({ run, history, select, tab, change, expand, expanded, ap
             <small>{when(r.startedAt)}</small></div><Status run={r} /><ChevronRight /></button>)}
       </section>}
     </div>
-    <div className="review-action">
+    {run.publication && run.repository ? <PublicationResult run={run} /> : <div className="review-action">
       <Status run={run} />
       <div className="grow" />
+      {publish && verified && <button className="secondary" disabled={!enabled} onClick={publish}>
+        <GitPullRequestDraft />{t("GitHub に提出…", "Publish to GitHub…")}</button>}
       {run.state === "succeeded" && <button className={run.approved ? "secondary" : "primary"}
         disabled={!enabled || !verified} onClick={approve}>{run.approved ? <ClipboardCheck /> : <GitPullRequestDraft />}
         {run.approved ? t("承認内容を表示", "View approval") :
@@ -228,8 +230,36 @@ export function Review({ run, history, select, tab, change, expand, expanded, ap
         t("承認には編集後の検査の成功が必要です", "Approval requires passing checks on the edit") : run.repository ?
         t("承認には静的検査の成功が必要です", "Approval requires passing static checks") :
         t("承認にはテストの成功が必要です", "Approval requires passing CI")}</span>}
-    </div>
+    </div>}
   </section>;
+}
+
+function PublicationResult({ run }: { run: ReviewRun }) {
+  const { t } = useLocale();
+  const outcome = run.publication!;
+  const repo = run.repository!.name;
+  const url = "https://github.com/" + repo;
+  if (outcome.status === "created") return <div role="status" className="publication-result created">
+    <span className="plus"><CircleCheck />{t("GitHub に提出しました", "Published to GitHub")}</span>
+    <a className="secondary" href={url + "/pull/" + outcome.number} rel="noreferrer noopener" target="_blank">
+      Draft PR #{outcome.number}<ExternalLink /></a>
+  </div>;
+  const message = {
+    pending: t("提出結果を確認中です。結果が届かない場合は GitHub で確認してください。",
+      "Waiting for confirmation. Check GitHub if the result is delayed."),
+    denied: t("権限または変更内容を確認できず、提出を中止しました。", "Publication stopped because access or the revision could not be verified."),
+    cancelled: t("送信前に提出を中止しました。", "Publication was cancelled before sending."),
+    branch_exists: t("同名のブランチが存在するため、変更せずに停止しました。", "This branch already exists. It was left unchanged."),
+    branch_only: t("ブランチを作成しました。Draft PR は未作成です。", "Branch created. No draft PR was requested."),
+    branch_unknown: t("ブランチの作成を確認できません。GitHub で確認してください。", "Branch creation is unconfirmed. Check GitHub."),
+    draft_unknown: t("Draft PR の作成を確認できません。GitHub で確認してください。", "Draft PR creation is unconfirmed. Check GitHub."),
+  }[outcome.status];
+  return <div role="status" className="publication-result">
+    <span><TriangleAlert />{message}</span>
+    {"head" in outcome && <div className="publication-ref">
+      <code>{outcome.head}</code><CopyButton label={t("ブランチ名をコピー", "Copy branch name")} value={outcome.head} />
+    </div>}
+  </div>;
 }
 
 export function Conversation({ run, first, latest, inspect }: {
