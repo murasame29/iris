@@ -1,4 +1,5 @@
-# flowers での検証用。専用の名前空間に閉じ、既存の iris / iris-runs には触れない。
+# flowers での検証用。ServiceAccount と PostgreSQL は iris-go-verify に置く。
+# Run と Sandbox は、Agent Sandbox Controller の監視対象である iris-runs に置く。
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -21,7 +22,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: iris-controller
-  namespace: iris-go-verify
+  namespace: iris-runs
 rules:
   - apiGroups: ["iris.murasame29.dev"]
     resources: ["runs"]
@@ -40,7 +41,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: iris-controller
-  namespace: iris-go-verify
+  namespace: iris-runs
 subjects:
   - kind: ServiceAccount
     name: iris-controller
@@ -55,7 +56,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: iris-api
-  namespace: iris-go-verify
+  namespace: iris-runs
 rules:
   - apiGroups: ["iris.murasame29.dev"]
     resources: ["tasks"]
@@ -68,7 +69,7 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: iris-api
-  namespace: iris-go-verify
+  namespace: iris-runs
 subjects:
   - kind: ServiceAccount
     name: iris-api
