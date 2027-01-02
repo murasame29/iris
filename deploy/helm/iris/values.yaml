@@ -20,3 +20,6 @@ database:
 gitea:
   url: ""
   secretName: "" # key: token
+  # 修正が変更してよいファイル（完全一致）と、ディレクトリ（末尾 /）。少なくとも 1 つ必要で、既定値はない。
+  fixAllowPaths: []
+  fixAllowPrefixes: []

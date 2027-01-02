@@ -278,6 +278,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, id Identity) 
 			Instruction: in.Instruction,
 			Deadline:    metav1.NewTime(s.now().Add(s.RunTTL)),
 			MaxRepairs:  ptr.To(int32(1)),
+			CI:          task.Spec.CI.DeepCopy(),
 		},
 	}
 	if err := s.Client.Create(r.Context(), run); err != nil {
