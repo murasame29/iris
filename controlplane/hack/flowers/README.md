@@ -31,3 +31,30 @@
 ## 後始末
 
 検証後に、`iris-go-verify` 名前空間、`iris-runs` の Role と RoleBinding、Run・Task を削除した。`iris.murasame29.dev` の CRD 4 種は flowers に残している。
+
+# flowers での検証（G3: 内部 Git と CI の修正ループ）
+
+2027-01-02 に、専用の名前空間 `iris-ci-verify` に Gitea 29.0.0（rootless）と、使い捨ての Gitea Runner 6.2.1 を 2 台起動して実測した（`ci/`）。Runner は host モードで、固定サンプル（`fixtures/add`）専用である。実リポジトリの実行には使わない。Controller は手元で実行した（Gitea へは port-forward）。
+
+| 項目 | 結果 |
+| --- | --- |
+| ベース SHA の CI | Gitea の実行 1 が `failure`。ジョブログの集計は 2 件中 0 件成功、2 件失敗 |
+| 修正 | Controller の `controlled` fixer が `add.js` の演算子だけを直し、`fix-<sha>` ブランチに push した（変更ファイルは `add.js` のみ） |
+| 修正 SHA の CI | 別の Runner で Gitea の実行 2 が `success`。実行 ID がベースと異なることを確認した |
+| Run | `Succeeded`（`Result=True Repaired`）。`status.repair` に両方の実行 ID と判定を記録した。成功後に Sandbox は回収された |
+
+## 見つかった問題
+
+Gitea のジョブログは各行の先頭に時刻が付く（`2027-01-02T05:23:12.8362590Z # tests 2`）。最初の正規表現は行頭に `#` を要求していたため、実機のログを読めなかった。時刻つきの形式を受け付けるよう直し、単体試験を追加した。
+
+## 未検証
+
+- 実リポジトリの CI。Runner と資格情報を共有しない別の実行環境（ADR 0002）は未実装。
+- 修正がワークフローを書き換える場合の防止。`controlled` fixer は `add.js` だけを変えるが、モデルによる修正（G4）では差分の検査が要る。
+- Runner の通信制限の実測（NetworkPolicy は適用したが、遮断は測っていない）。
+- 修正と CI の間で Controller が再起動した場合の実機確認（単体試験では `FixClaimed` による再実行の拒否を確認した）。
+- Controller の flowers 上での常駐。
+
+## 後始末
+
+`iris-ci-verify` と `iris-go-verify` の名前空間、`iris-runs` の Role と Run を削除した。Controller の停止後に Run の finalizer が残ったため、検証用の Run だけ手で外した。CRD は flowers に残している。
