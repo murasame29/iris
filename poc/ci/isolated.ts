@@ -19,20 +19,66 @@ const { add } = await import("data:text/javascript;base64," + Buffer.from(source
 console.log(JSON.stringify([runId, inputs.map(([a, b], i) => [i, add(a, b)])]));
 `;
 
-export const createArgs = Object.freeze([
+// The separate source checker receives text only. Never link or evaluate the parsed module.
+const staticWorker = String.raw`
+import { text } from "node:stream/consumers";
+import { stripTypeScriptTypes } from "node:module";
+import { SourceTextModule } from "node:vm";
+const { source, kind, runId } = JSON.parse(await text(process.stdin));
+const content = source.replace(/\r\n/g, "\n");
+const clean = source.trim().length > 0 && source.endsWith("\n") && !/[\x00\r]/.test(content)
+  && !(source.includes("\r\n") && /(?<!\r)\n/.test(source))
+  && !/^[ \t]*(?:<{7,}|>{7,}|={7,}|\|{7,})(?:[ \t]|$)/m.test(content);
+
+function closedFences() {
+  let open;
+  for (const line of content.split("\n")) {
+    const match = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(line);
+    if (!match) continue;
+    const [, fence, rest] = match;
+    if (!open) {
+      if (fence[0] === "\x60" && rest.includes("\x60")) return false;
+      open = fence;
+    } else if (fence.startsWith(open) && !rest.trim()) {
+      open = undefined;
+    }
+  }
+  return !open;
+}
+
+const code = kind === "js" || kind === "ts";
+let valid = false;
+if (code) {
+  try {
+    const js = kind === "ts" ? stripTypeScriptTypes(source, { mode: "transform" }) : source;
+    new SourceTextModule(js);
+    valid = true;
+  } catch { /* Do not return compiler diagnostics or source text. */ }
+} else if (kind === "md" || kind === "txt") {
+  valid = !/[\x00-\x08\x0b-\x1f\x7f]/.test(content) && (kind !== "md" || closedFences());
+}
+console.log(JSON.stringify([runId, ["text", clean], [code ? "syntax" : "document", valid]]));
+`;
+
+const baseArgs = [
   "create", "-i", "--pull=never", "--network=none", "--read-only", "--ipc=none",
   "--user=10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
   "--cpus=0.25", "--memory=96m", "--memory-swap=96m", "--pids-limit=32", "--log-driver=none",
-  "--entrypoint=/usr/local/bin/node", image, "--permission", "--input-type=module", "-e", worker,
+  "--entrypoint=/usr/local/bin/node", image, "--permission",
+];
+export const createArgs = Object.freeze([...baseArgs, "--input-type=module", "-e", worker]);
+const staticArgs = Object.freeze([
+  ...baseArgs, "--experimental-vm-modules", "--no-warnings", "--input-type=module", "-e", staticWorker,
 ]);
 
 type Result = { exit: number | null; stdout: string; stderr: string };
 const containerId = /^[a-f0-9]{64}$/;
 export class CleanupError extends Error {}
 
-async function container(input: string, signal: AbortSignal): Promise<Result> {
+async function container(input: string, signal: AbortSignal, mode: "fixture" | "static" = "fixture"): Promise<Result> {
+  const args = mode === "static" ? staticArgs : createArgs;
   const home = await mkdtemp("/tmp/iris-docker-");
-  const label = "iris.fixture=" + randomUUID();
+  const label = "iris." + mode + "=" + randomUUID();
   function docker(args: string[], stdin?: string, abort?: AbortSignal): Promise<Result> {
     return new Promise(resolve => {
       const child = childProcess.execFile("/usr/bin/docker", args, {
@@ -65,7 +111,7 @@ async function container(input: string, signal: AbortSignal): Promise<Result> {
     let id: string | undefined;
     try {
       // Wait for create even after cancellation so its ID can be reclaimed.
-      const created = await docker(["create", "--label", label, ...createArgs.slice(1)]);
+      const created = await docker(["create", "--label", label, ...args.slice(1)]);
       const candidate = created.stdout.trim();
       if (created.exit !== 0 || !containerId.test(candidate)) throw Error("Cannot create local CI container");
       id = candidate;
@@ -112,6 +158,30 @@ export async function checkFixture(sha: string, source: string, signal: AbortSig
   const result = await container(JSON.stringify({ source, runId: attempt.runId, inputs }), signal);
   if (signal.aborted) throw Error("CI interrupted");
   return grade(attempt, result);
+}
+
+// The manager reads the exact blob for this commit. Only the file kind enters the container.
+export async function checkSource(sha: string, path: string, source: string, signal: AbortSignal): Promise<Report> {
+  if (typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha) || /^0+$/.test(sha)
+      || typeof path !== "string" || path.length > 240
+      || !/^(?:[a-z0-9_-][a-z0-9._-]*\/)*[a-z0-9_-][a-z0-9._-]*\.(?:md|txt|ts|js)$/i.test(path)
+      || typeof source !== "string" || source.length > 32768 || Buffer.byteLength(source) > 32768
+      || !source.isWellFormed()) throw Error("Invalid static check input");
+  if (signal.aborted) throw Error("CI interrupted");
+  const kind = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  const runId = randomUUID();
+  const result = await container(JSON.stringify({ source, kind, runId }), signal, "static");
+  if (signal.aborted) throw Error("CI interrupted");
+  const second = kind === "js" || kind === "ts" ? "syntax" : "document";
+  // Accept only one of four exact frames from this invocation, with no extra output.
+  if (result.exit === 0 && !result.stderr) {
+    for (const clean of [true, false]) for (const valid of [true, false]) {
+      if (result.stdout !== JSON.stringify([runId, ["text", clean], [second, valid]]) + "\n") continue;
+      const passed = Number(clean) + Number(valid);
+      return { sha, runId, tests: 2, passed, exit: 0, status: passed === 2 ? "passed" : "failed", log: [] };
+    }
+  }
+  throw Error("Invalid static check result");
 }
 
 export async function isolated(execute: (input: string) => Result | Promise<Result>) {
