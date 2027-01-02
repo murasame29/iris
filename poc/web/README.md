@@ -4,6 +4,8 @@ Iris の Web UI で、登録した公開リポジトリから 1 ファイルを�
 
 ## 起動
 
+[flowers の実行手順](../flowers/)も利用できる。`demo:flowers` では指示、差分、検査と承認記録を常駐 DB に保存し、検査とファイルへの書き込みに Agent Sandbox を使う。以降は既定の `demo:github` の手順。
+
 [Web UI の準備](../../apps/web/README.md#起動)にある依存と Docker イメージに加え、Linux の `prlimit` と github.com に本人としてログイン済みの `gh` が必要。各モデルの準備は使うものだけでよい。
 
 - [Ollama](../harness/ollama-edit.md) は `127.0.0.1:11434` にある `qwen2.5vl:3b` の指定ダイジェストを使う。モデルやイメージの自動ダウンロードは行わない。
@@ -34,7 +36,7 @@ npm run demo:github -- murasame29/iris --kiro-included-credits
 - 起動 URL のフラグメントは読み取り時に除去し、HttpOnly Cookie と別のタブ用キーに交換する。実モードの API には両方が必要。タブ用キーは `sessionStorage` に置き、ブラウザが保存を拒否した場合は再読み込みで失われる。ポートを転送したり、共有端末や公開サーバーで起動したりしない。
 - 開始 POST には `Idempotency-Key` が必要。同じキーの再送は実行中・完了後ともに拒否する。新しい指示を送るたびに新規の実行となる。
 - 本人や権限、公開設定、上流の先端を再確認できないときは処理を止める。対象が更新された場合は起動し直して最新の内容を確認する。配信済みの内容や手元に保存したパッチは取り消せない。
-- 今回の実モデル経路では、管理側の Linux プロセスがツールなしの Kiro CLI またはローカル Ollama と通信する。Kubernetes Agent Sandbox と Gitea Actions の経路は[別の試験](../e2e/)で扱う。常駐サービス、複数ユーザー、非公開リポジトリ、リポジトリ全体の CI、GitHub への提出には未対応。
+- 今回の実モデル経路では、管理側の Linux プロセスがツールなしの Kiro CLI またはローカル Ollama と通信する。[flowers の Agent Sandbox](../flowers/) は明示指定で利用できる。Gitea Actions の経路は[別の試験](../e2e/)で扱う。常駐版の Web と API、複数ユーザー、非公開リポジトリ、リポジトリ全体の CI、GitHub への提出には未対応。
 
 ## 検証
 

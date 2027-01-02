@@ -6,6 +6,7 @@ React と Vite の画面で日本語と英語を切り替えられる。使い�
 | --- | --- |
 | `npm run demo:github -- murasame29/iris` | GitHub の公開ファイルを選び、ローカル Ollama で編集 |
 | `npm run demo:github -- murasame29/iris --kiro-included-credits` | Ollama と Kiro CLI を選択可。Kiro 選択時はファイルと依頼を外部に送り、クレジットを使用 |
+| `npm run demo:flowers -- --context admin@flowers murasame29/iris` | [flowers の隔離実行と常駐 DB](../../poc/flowers/)。Kiro は末尾に `--kiro-included-credits` を付けると選択可 |
 | `npm run demo:web` | 固定の加算課題をモデル接続なしで実行 |
 
 実モデルの準備、起動時の一度限りの URL、追加指示、静的検査と制約は[公開ファイルの編集手順](../../poc/web/)を参照。どのモードも GitHub への書き込みは行わない。

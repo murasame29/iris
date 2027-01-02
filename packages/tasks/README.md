@@ -2,9 +2,11 @@
 
 [ADR 0001 の状態管理](../../docs/adr/0001-m0.md) のうち、外部処理を始める前の試行の確保を PostgreSQL で行う。アプリは専用スキーマを使う `pg.Pool` を [taskStore(pool)](store.ts) に渡す。
 
-新規 DB には [001_tasks.sql](001_tasks.sql)、[002_run_requests.sql](002_run_requests.sql)、[003_draft_approvals.sql](003_draft_approvals.sql)、[004_reviews.sql](004_reviews.sql)、[005_live_edits.sql](005_live_edits.sql)、[006_live_inputs.sql](006_live_inputs.sql) の順に一度ずつ適用する。既存の DB はアプリ更新前に未適用のものだけを順に適用する。既存の Run はハーネス・指示ともに未指定のまま残る。
+新規 DB には [001_tasks.sql](001_tasks.sql)、[002_run_requests.sql](002_run_requests.sql)、[003_draft_approvals.sql](003_draft_approvals.sql)、[004_reviews.sql](004_reviews.sql)、[005_live_edits.sql](005_live_edits.sql)、[006_live_inputs.sql](006_live_inputs.sql)、[007_sandbox_runs.sql](007_sandbox_runs.sql) の順に一度ずつ適用する。既存の DB はアプリ更新前に未適用のものだけを順に適用する。既存の Run はハーネス・指示ともに未指定のまま残る。
 
 公開ファイルを編集する Run は、リポジトリ ID、正式名、ブランチ、ベース SHA とパスを `iris_live_inputs` に記録する。前の変更を引き継ぐときだけ親の Run と内部 SHA を保存する。外部キーで、同じ Task・対象ファイルで検査に成功したレビューの SHA に限定する。
+
+[flowers](../../poc/flowers/) は `iris_sandbox_runs` に編集前・編集・編集後の異なる Sandbox UID、編集元と修正後の SHA、検査結果を記録する。修正後の SHA、検査 UID、ワークフローと件数は同じ Run の成功レビューを参照する。再起動時に復元するのは、現在の本人と公開リポジトリ、ブランチ、先端 SHA が一致し、入力と検査結果を照合できた履歴だけ。DB への再接続ではマイグレーションの適用順、ファイルの SHA-256、テーブルの所有者を検査する。
 
 `ownerId` は認証済みの本人 ID を使う。呼び出し元で本人のリポジトリ権限も確認する。Task と Run の ID はそれぞれ全所有者で一意とし、管理側で発行する。ID は英数字で始まる英数字・`.`・`_`・`-` の 1〜128 文字、SHA は小文字の 40 桁の 16 進数。
 
