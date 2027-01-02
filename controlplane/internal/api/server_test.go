@@ -462,3 +462,42 @@ func TestTrailingJSONIsRejected(t *testing.T) {
 		t.Errorf("末尾の改行は許可する: %d", code)
 	}
 }
+
+func TestRunInheritsTheTaskCIConfigurationOnlyWhenTheAdminSetIt(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+
+	// API から作った Task は CI 設定を持たず、Run も持たない。
+	e.seedTask(t)
+	e.seedRun(t, "r1")
+	var plain irisv1.Run
+	if err := e.k8s.Get(ctx, types.NamespacedName{Namespace: "iris", Name: "r1"}, &plain); err != nil {
+		t.Fatal(err)
+	}
+	if plain.Spec.CI != nil {
+		t.Fatalf("API から作った Run が CI 設定を持つ: %+v", plain.Spec.CI)
+	}
+
+	// 入力で CI 設定を渡すことはできない。
+	if code, _ := e.do(t, "POST", "/tasks", "owner", `{"taskId":"t3","repository":"acme/app","ci":{"repository":"x","tests":2}}`); code != 400 {
+		t.Fatalf("Task の作成で CI 設定を受け付けた: %d", code)
+	}
+
+	// 管理側が設定した Task からの Run は CI 設定を引き継ぐ。
+	task := &irisv1.Task{Spec: irisv1.TaskSpec{OwnerID: owner, Repository: "acme/app", CI: &irisv1.CISpec{Repository: "task-2", Tests: 2}}}
+	task.Name, task.Namespace = "t2", "iris"
+	if err := e.k8s.Create(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"runId":"r2","baseSha":"` + sha + `","instruction":"fix"}`
+	if code, out := e.do(t, "POST", "/tasks/t2/runs", "owner", body); code != 201 {
+		t.Fatalf("run: %d %s", code, out)
+	}
+	var withCI irisv1.Run
+	if err := e.k8s.Get(ctx, types.NamespacedName{Namespace: "iris", Name: "r2"}, &withCI); err != nil {
+		t.Fatal(err)
+	}
+	if withCI.Spec.CI == nil || withCI.Spec.CI.Repository != "task-2" || withCI.Spec.CI.Tests != 2 {
+		t.Fatalf("CI 設定を引き継いでいない: %+v", withCI.Spec.CI)
+	}
+}

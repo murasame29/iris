@@ -4,6 +4,9 @@
 {{- if not (regexMatch "^[1-9][0-9]*$" (toString .Values.ownerID)) }}
   {{- fail "ownerID must be a positive GitHub user ID" }}
 {{- end }}
+{{- if and .Values.gitea.url (not (or .Values.gitea.fixAllowPaths .Values.gitea.fixAllowPrefixes)) }}
+  {{- fail "set gitea.fixAllowPaths or gitea.fixAllowPrefixes when gitea.url is set" }}
+{{- end }}
 {{- if ne (empty .Values.gitea.url) (empty .Values.gitea.secretName) }}
   {{- fail "set gitea.url and gitea.secretName together" }}
 {{- end }}
@@ -67,6 +70,12 @@ spec:
             {{- end }}
             {{- if $.Values.gitea.url }}
             - {{ printf "--gitea-url=%s" $.Values.gitea.url | quote }}
+            {{- with $.Values.gitea.fixAllowPaths }}
+            - {{ printf "--fix-allow-paths=%s" (join "," .) | quote }}
+            {{- end }}
+            {{- with $.Values.gitea.fixAllowPrefixes }}
+            - {{ printf "--fix-allow-prefixes=%s" (join "," .) | quote }}
+            {{- end }}
           env:
             - name: TMPDIR
               value: /work

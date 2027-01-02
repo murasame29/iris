@@ -10,6 +10,8 @@ type TaskSpec struct {
 	OwnerID string `json:"ownerID"`
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`
 	Repository string `json:"repository"`
+	// 内部 CI で検証する Task にだけ、管理側が設定する。API の入力からは設定できない。
+	CI *CISpec `json:"ci,omitempty"`
 }
 
 type TaskStatus struct {
