@@ -19,7 +19,12 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	irisv1 "github.com/murasame29/iris/controlplane/api/v1alpha1"
+	"github.com/murasame29/iris/controlplane/internal/sandbox"
 )
+
+var testProfiles = sandbox.Profiles{
+	sandbox.DefaultProfile: {Image: "registry.k8s.io/e2e-test-images/busybox:1.36.1-1@sha256:a9155b13325b2abef48e71de77bb8ac015412a566829f621d06bfae5c699b1b9"},
+}
 
 var (
 	envOnce   sync.Once
@@ -43,7 +48,10 @@ func startEnv(t *testing.T) client.Client {
 
 func bootEnv() (client.Client, error) {
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		CRDDirectoryPaths: []string{
+			filepath.Join("..", "..", "config", "crd", "bases"),
+			filepath.Join("..", "..", "testdata", "crd"),
+		},
 		ErrorIfCRDPathMissing: true,
 	}
 	cfg, err := env.Start()
@@ -65,7 +73,7 @@ func bootEnv() (client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := (&RunReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&RunReconciler{Client: mgr.GetClient(), Profiles: testProfiles}).SetupWithManager(mgr); err != nil {
 		return nil, err
 	}
 	go func() { _ = mgr.Start(context.Background()) }()

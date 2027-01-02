@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"os"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -10,11 +11,28 @@ import (
 
 	irisv1 "github.com/murasame29/iris/controlplane/api/v1alpha1"
 	"github.com/murasame29/iris/controlplane/internal/controller"
+	"github.com/murasame29/iris/controlplane/internal/sandbox"
 )
 
 func main() {
+	image := flag.String("sandbox-image", "", "default sandbox image pinned by digest (required)")
+	runtimeClass := flag.String("sandbox-runtime-class", "", "RuntimeClass for the default profile (empty uses the cluster default)")
+	flag.Parse()
+
 	ctrl.SetLogger(zap.New())
 	log := ctrl.Log.WithName("setup")
+
+	if *image == "" {
+		log.Error(nil, "--sandbox-image is required; no fallback image is used")
+		os.Exit(1)
+	}
+	profiles := sandbox.Profiles{
+		sandbox.DefaultProfile: {Image: *image, RuntimeClassName: *runtimeClass},
+	}
+	if _, err := profiles.Resolve(sandbox.DefaultProfile); err != nil {
+		log.Error(err, "invalid default profile")
+		os.Exit(1)
+	}
 
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
@@ -31,7 +49,8 @@ func main() {
 		log.Error(err, "manager")
 		os.Exit(1)
 	}
-	if err := (&controller.RunReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	r := &controller.RunReconciler{Client: mgr.GetClient(), Profiles: profiles}
+	if err := r.SetupWithManager(mgr); err != nil {
 		log.Error(err, "run controller")
 		os.Exit(1)
 	}

@@ -5,16 +5,36 @@ metadata:
   name: iris-controller
 rules:
 - apiGroups:
-  - iris.murasame29.dev
+  - agents.x-k8s.io
   resources:
-  - runs
+  - sandboxes
   verbs:
+  - create
+  - delete
   - get
   - list
   - watch
 - apiGroups:
   - iris.murasame29.dev
   resources:
+  - runs
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - iris.murasame29.dev
+  resources:
+  - runs/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - iris.murasame29.dev
+  resources:
   - runs/status
   verbs:
   - get
+  - patch
+  - update
