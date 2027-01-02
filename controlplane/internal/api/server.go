@@ -302,9 +302,12 @@ func snapshot(run *irisv1.Run) runSnapshot {
 		state = "queued"
 	}
 	reason := ""
-	for _, c := range run.Status.Conditions {
-		if c.Type == "SandboxReady" && c.Status == metav1.ConditionFalse {
-			reason = c.Reason
+	// 修正ループの結果（Result）を、Sandbox の状態（SandboxReady）より優先する。
+	for _, typ := range []string{"SandboxReady", "Result"} {
+		for _, c := range run.Status.Conditions {
+			if c.Type == typ && c.Status == metav1.ConditionFalse {
+				reason = c.Reason
+			}
 		}
 	}
 	return runSnapshot{

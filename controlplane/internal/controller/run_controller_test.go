@@ -78,7 +78,20 @@ func bootEnv() (client.Client, error) {
 	}
 	go func() { _ = mgr.Start(context.Background()) }()
 	// キャッシュを介さない直接の client を返し、作成直後の読み取りを確実にする。
-	return client.New(cfg, client.Options{Scheme: scheme})
+	direct, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, err
+	}
+	// 起動直後は認証が通らないことがあるため、読み取りが成功するまで待つ。
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		err = direct.List(context.Background(), &irisv1.RunList{}, client.InNamespace("default"))
+		if err == nil {
+			return direct, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, err
+		}
+	}
 }
 
 func newRun(name, sha string) *irisv1.Run {

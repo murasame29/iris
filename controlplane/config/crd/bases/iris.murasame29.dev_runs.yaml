@@ -50,6 +50,20 @@ spec:
               cancel:
                 description: 停止要求。true にすると Sandbox を回収する。
                 type: boolean
+              ci:
+                description: 内部 CI で検証して修正する場合に指定する。管理側だけが設定する。
+                properties:
+                  repository:
+                    pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                    type: string
+                  tests:
+                    format: int32
+                    minimum: 1
+                    type: integer
+                required:
+                - repository
+                - tests
+                type: object
               deadline:
                 description: この時刻を過ぎた Run は停止して回収する。
                 format: date-time
@@ -152,6 +166,59 @@ spec:
                 - Failed
                 - Cancelled
                 type: string
+              repair:
+                description: 内部 CI の修正ループの状態。spec.ci がないときは未設定。
+                properties:
+                  baseCI:
+                    properties:
+                      jobID:
+                        format: int64
+                        type: integer
+                      reason:
+                        type: string
+                      runID:
+                        format: int64
+                        type: integer
+                      verdict:
+                        type: string
+                    required:
+                    - jobID
+                    - runID
+                    - verdict
+                    type: object
+                  fixCI:
+                    properties:
+                      jobID:
+                        format: int64
+                        type: integer
+                      reason:
+                        type: string
+                      runID:
+                        format: int64
+                        type: integer
+                      verdict:
+                        type: string
+                    required:
+                    - jobID
+                    - runID
+                    - verdict
+                    type: object
+                  fixClaimed:
+                    description: Fixer を呼ぶ前に true にする。呼び出し後に状態が不明なら、自動で再実行せずに失敗にする。
+                    type: boolean
+                  fixSHA:
+                    type: string
+                  step:
+                    description: RepairStep は修正ループの段階。
+                    enum:
+                    - BaseCI
+                    - Fix
+                    - FixCI
+                    - Done
+                    type: string
+                required:
+                - step
+                type: object
               sandboxUID:
                 description: 払い出した Sandbox の UID。一致しない Sandbox には入力を渡さない。
                 type: string

@@ -65,6 +65,44 @@ type RunSpec struct {
 	MaxRepairs *int32 `json:"maxRepairs,omitempty"`
 	// 停止要求。true にすると Sandbox を回収する。
 	Cancel bool `json:"cancel,omitempty"`
+	// 内部 CI で検証して修正する場合に指定する。管理側だけが設定する。
+	CI *CISpec `json:"ci,omitempty"`
+}
+
+// CISpec は内部 Git のリポジトリと、固定したテスト件数を指す。
+type CISpec struct {
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`
+	Repository string `json:"repository"`
+	// +kubebuilder:validation:Minimum=1
+	Tests int32 `json:"tests"`
+}
+
+// RepairStep は修正ループの段階。
+// +kubebuilder:validation:Enum=BaseCI;Fix;FixCI;Done
+type RepairStep string
+
+const (
+	StepBaseCI RepairStep = "BaseCI"
+	StepFix    RepairStep = "Fix"
+	StepFixCI  RepairStep = "FixCI"
+	StepDone   RepairStep = "Done"
+)
+
+type CIResult struct {
+	RunID   int64  `json:"runID"`
+	JobID   int64  `json:"jobID"`
+	Verdict string `json:"verdict"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// RepairStatus は ベース SHA の CI、修正、修正 SHA の CI の進み具合を持つ。
+type RepairStatus struct {
+	Step RepairStep `json:"step"`
+	// Fixer を呼ぶ前に true にする。呼び出し後に状態が不明なら、自動で再実行せずに失敗にする。
+	FixClaimed bool      `json:"fixClaimed,omitempty"`
+	FixSHA     string    `json:"fixSHA,omitempty"`
+	BaseCI     *CIResult `json:"baseCI,omitempty"`
+	FixCI      *CIResult `json:"fixCI,omitempty"`
 }
 
 type RunStatus struct {
@@ -74,6 +112,8 @@ type RunStatus struct {
 	Attempt *int32 `json:"attempt,omitempty"`
 	// 払い出した Sandbox の UID。一致しない Sandbox には入力を渡さない。
 	SandboxUID string `json:"sandboxUID,omitempty"`
+	// 内部 CI の修正ループの状態。spec.ci がないときは未設定。
+	Repair *RepairStatus `json:"repair,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`

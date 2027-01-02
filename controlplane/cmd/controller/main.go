@@ -12,6 +12,8 @@ import (
 
 	irisv1 "github.com/murasame29/iris/controlplane/api/v1alpha1"
 	"github.com/murasame29/iris/controlplane/internal/controller"
+	"github.com/murasame29/iris/controlplane/internal/fixer"
+	"github.com/murasame29/iris/controlplane/internal/gitea"
 	"github.com/murasame29/iris/controlplane/internal/sandbox"
 )
 
@@ -19,6 +21,9 @@ func main() {
 	image := flag.String("sandbox-image", "", "default sandbox image pinned by digest (required)")
 	runtimeClass := flag.String("sandbox-runtime-class", "", "RuntimeClass for the default profile (empty uses the cluster default)")
 	namespace := flag.String("namespace", "", "watch only this namespace (empty watches every namespace)")
+	giteaURL := flag.String("gitea-url", "", "internal Gitea base URL; enables the CI repair loop")
+	giteaOrg := flag.String("gitea-org", "iris", "Gitea organization that holds task repositories")
+	fixerName := flag.String("fixer", "controlled", "fixer for the repair loop (only the synthetic 'controlled' fixer exists)")
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New())
@@ -59,6 +64,19 @@ func main() {
 	if err := r.SetupWithManager(mgr); err != nil {
 		log.Error(err, "run controller")
 		os.Exit(1)
+	}
+	if *giteaURL != "" {
+		token := os.Getenv("GITEA_TOKEN")
+		if token == "" || *fixerName != "controlled" {
+			log.Error(nil, "the repair loop needs GITEA_TOKEN and --fixer=controlled")
+			os.Exit(1)
+		}
+		git := &gitea.Client{BaseURL: *giteaURL, Token: token, Org: *giteaOrg}
+		repair := &controller.RepairReconciler{Client: mgr.GetClient(), CI: git, Fixer: &fixer.Controlled{Git: git}}
+		if err := repair.SetupWithManager(mgr); err != nil {
+			log.Error(err, "repair controller")
+			os.Exit(1)
+		}
 	}
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		log.Error(err, "manager stopped")
