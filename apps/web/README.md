@@ -1,9 +1,10 @@
-# Iris のローカルレビュー
+# Iris のレビュー画面
 
 React と Vite の画面で日本語と英語を切り替えられる。使い方に合わせて起動方法を選ぶ。
 
 | コマンド | 対象とモデル |
 | --- | --- |
+| `npm run connect:flowers -- --context admin@flowers murasame29/iris` | [flowers の常駐 Web・API・Controller](../resident/) に接続。Kiro の利用時のみ末尾に `--kiro-included-credits` を指定 |
 | `npm run demo:github -- murasame29/iris` | GitHub の公開ファイルを選び、ローカル Ollama で編集 |
 | `npm run demo:github -- murasame29/iris --kiro-included-credits` | Ollama と Kiro CLI を選択可。Kiro 選択時はファイルと依頼を外部に送り、クレジットを使用 |
 | `npm run demo:flowers -- --context admin@flowers murasame29/iris` | [flowers の隔離実行と常駐 DB](../../poc/flowers/)。Kiro は末尾に `--kiro-included-credits` を付けると選択可 |

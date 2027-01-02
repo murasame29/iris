@@ -4,11 +4,12 @@
 
 ## 起動
 
-Linux 版 Node.js 24.11.1、Git、prlimit、ログイン済みの gh、kubectl と [指定モデルの準備](../web/#起動)が必要。リポジトリのルートで `npm ci --ignore-scripts` を実行する。以下の 2 つは同時に起動できない。
+Linux 版 Node.js 24.11.1、Git、prlimit、ログイン済みの gh、kubectl と [指定モデルの準備](../web/#起動)が必要。リポジトリのルートで `npm ci --ignore-scripts` を実行する。同じ端末では以下の 3 つのうち 1 つだけを使う。
 
 | コマンド | DB と履歴 |
 | --- | --- |
-| `npm run demo:flowers -- --context admin@flowers murasame29/iris` | flowers の常駐 PostgreSQL。管理端末の Docker は不要 |
+| `npm run connect:flowers -- --context admin@flowers murasame29/iris` | [常駐 Web、API、Controller](../../apps/resident/) と常駐 PostgreSQL。管理端末の Docker は不要 |
+| `npm run demo:flowers -- --context admin@flowers murasame29/iris` | Web、API、Controller を端末で実行。flowers の常駐 PostgreSQL に接続 |
 | `npm run demo:github -- --context admin@flowers murasame29/iris` | 使い捨てのローカル PostgreSQL。Docker が必要 |
 
 既定のモデルは Ollama。[Kiro CLI](../harness/kiro-edit.md) を選択肢に加える場合だけ末尾に `--kiro-included-credits` を指定する。Kiro を選ぶと選択したファイルの全文と指示を外部へ送信する。各回の送信前にプランと推定残量を確認する。クレジットは予約できない。
@@ -19,9 +20,9 @@ Linux 版 Node.js 24.11.1、Git、prlimit、ログイン済みの gh、kubectl �
 
 | 場所 | 処理 |
 | --- | --- |
-| 管理端末 | Web、API、Controller、本人の gh、モデル接続、一時的な内部 Git。公開ファイルとベース SHA を照合し、提案を一意に適用できる置換 1 件に制限する |
+| 管理端末 | 本人の gh、モデル接続、一時的な内部 Git。公開ファイルとベース SHA を照合し、提案を一意に適用できる置換 1 件に制限する |
 | flowers の `iris-runs` | 1 回の編集に編集前検査、編集、編集後検査の 3 つの Sandbox を使う。ファイルと置換内容は標準入力で渡す。GitHub、モデル、DB の資格情報を渡さない |
-| flowers の `iris` | 常駐モードの PostgreSQL 17。単一レプリカ、Longhorn SSD 1 GiB。外部公開なし。管理端末が Kubernetes API を経由して Pod のループバックに接続する |
+| flowers の `iris` | 常駐 PostgreSQL 17。単一レプリカ、Longhorn SSD 1 GiB。外部公開なし。`connect:flowers` はこの名前空間の常駐 Web・API・Controller に接続する。`demo:*` は 3 つを管理端末で起動する |
 
 [実行処理](runtime.ts)は [Agent Sandbox の導入条件](../network/#agent-sandbox-と-cilium-の実測)、通信拒否ポリシー、Sandbox と Pod の所有関係、CiliumEndpoint と Pod の UID、実行ユーザー、イメージ、制限と一時領域を確認する。各 Sandbox は 1 回だけ使い、UID を指定して削除し、子 Pod の消滅まで確認する。編集後は実ファイルを読み戻して提案と照合し、管理端末でコミットした内容を再取得して別の検査環境へ送る。
 
@@ -29,16 +30,16 @@ Linux 版 Node.js 24.11.1、Git、prlimit、ログイン済みの gh、kubectl �
 
 ## 保存と再起動
 
-常駐モードは `iris-postgresql-0` の親 StatefulSet と UID、Ready 状態を検査する。管理端末はアプリ用 Secret だけを読み、非特権ロール `iris` として接続する。転送先はランダムなローカルポートに限定する。接続先が変わった場合や転送が失われた場合はセッションを停止する。再接続時は [001〜007](../../packages/tasks/) をトランザクション内で照合し、未適用分を順に適用する。適用履歴やテーブルの不整合は自動で上書きしない。
+`connect:flowers` は常駐版の Pod が DB のアプリ用パスワードを読み、専用の ClusterIP に接続する。`demo:flowers` は `iris-postgresql-0` の親 StatefulSet と UID、Ready 状態を検査する。管理端末はアプリ用 Secret だけを読み、非特権ロール `iris` として接続する。転送先はランダムなローカルポートに限定する。接続先が変わった場合や転送が失われた場合はセッションを停止する。再接続時は [001〜007](../../packages/tasks/) をトランザクション内で照合し、未適用分を順に適用する。適用履歴やテーブルの不整合は自動で上書きしない。
 
 - 指示本文、リポジトリ情報、実行状態、差分、検査結果、承認記録はサーバーを閉じても DB に残る。入力に秘密情報を含めない。失敗した指示も保存され得る。
 - 再起動後に表示するのは、本人と対象の ID、正式名、ブランチ、現在の先端 SHA が一致し、検査と差分を照合できた成功履歴のうち最新 20 件。表示のたびに GitHub の権限を再確認する。先端が更新されると以前の履歴は画面に出ない。これは DB からの削除を意味しない。
 - 内部 Git は終了時に破棄する。保存済みの差分を確認・コピーできるが、再承認や前回の修正からの続行はできない。履歴の件数は新規セッションの実行上限に含めない。
-- データ保持期限、自動バックアップと復元、障害後の実行再開、Web と管理プロセスの常駐化は未検証。共有・公開サービスには使用しない。
+- データ保持期限、自動バックアップと復元、障害後の実行再開は未検証。共有・公開サービスには使用しない。
 
 ## 試験
 
-`npm run check`、`npm run test:postgres`、`npm run test:web` は実クラスタを使用しない。実機で試す場合は Playwright の Chromium を用意し、起動中のデモを停止する。
+`npm run check`、`npm run test:postgres`、`npm run test:web` は実クラスタを使用しない。[常駐 Web の実機試験](../../apps/resident/#実機試験) と以下の端末版試験には Playwright の Chromium を用意し、起動中のデモを停止する。
 
 ```sh
 npm run test:flowers -- --context admin@flowers --kiro-included-credits
