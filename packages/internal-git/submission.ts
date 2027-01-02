@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { matches, snapshot, type Checks, type Draft } from "./draft.ts";
 
-type Refs = Readonly<{
+export type Refs = Readonly<{
   actorId: string; repoId: number; repo: string;
   base: string; baseSha: string; head: string; headSha: string;
 }>;
@@ -22,6 +22,15 @@ export type Submission =
 function same(want: Refs, got: Refs | undefined) {
   return got?.actorId === want.actorId && got.repoId === want.repoId && got.repo === want.repo
     && got.base === want.base && got.baseSha === want.baseSha && got.head === want.head && got.headSha === want.headSha;
+}
+
+export function approvedRefs(draft: Draft): Refs {
+  // Stable per approved revision, independent of retries and free of user-supplied ref syntax.
+  const key = JSON.stringify([draft.ownerId, draft.repoId, draft.runId, draft.attempt, draft.sha]);
+  const head = "iris/" + createHash("sha256").update(key).digest("hex");
+  if (head === draft.branch) throw Error("Invalid branch");
+  return Object.freeze({ actorId: draft.ownerId, repoId: draft.repoId, repo: draft.repo,
+    base: draft.branch, baseSha: draft.baseSha, head, headSha: draft.sha });
 }
 
 type Options = {
@@ -48,12 +57,8 @@ export function submissions({ consume, checks, transport }: Options) {
       const approval = await wait(() => consume(approvalId, actorId));
       const draft = approval && snapshot(approval);
       if (!draft || draft.ownerId !== actorId) return outcome;
-      // Stable per approved revision, independent of retries and free of user-supplied ref syntax.
-      const key = JSON.stringify([actorId, draft.repoId, draft.runId, draft.attempt, draft.sha]);
-      const head = "iris/" + createHash("sha256").update(key).digest("hex");
-      if (head === draft.branch) return outcome;
-      const refs: Refs = Object.freeze({ actorId, repoId: draft.repoId, repo: draft.repo,
-        base: draft.branch, baseSha: draft.baseSha, head, headSha: draft.sha });
+      const refs = approvedRefs(draft);
+      const { head } = refs;
 
       const branch = await wait(() => {
         outcome = { status: "branch_unknown", head };

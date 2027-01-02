@@ -3,8 +3,12 @@ import childProcess, { execFileSync } from "node:child_process";
 import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Transport } from "./submission.ts";
 
-type Repository = { id: number; name: string; branch: string; sha: string };
+type Repository = { id: number; name: string; branch: string; sha: string; ownerId?: string; canPush?: boolean };
+type Branch = Parameters<Transport["createBranch"]>[0];
+type Publish = (request: Branch, credential: string, signal: AbortSignal) => Promise<"created" | "exists">;
+const publishers = new WeakMap<object, Publish>();
 const branchRef = "refs/heads/iris";
 const maxFile = 32 * 1024;
 const maxBatch = 8 * 1024 * 1024;
@@ -55,7 +59,59 @@ async function fetchBranch(root: string, name: string, branch: string, signal: A
   });
 }
 
-export async function openRepository({ id, name, branch, sha: baseSha }: Repository, signal: AbortSignal) {
+// Kept out of the workspace interface and the resident RPC. Only the manager supplies credentials.
+export async function publishBranch(workspace: Awaited<ReturnType<typeof openRepository>>,
+  request: Branch, credential: string, signal: AbortSignal): Promise<"created" | "exists"> {
+  try {
+    const publish = publishers.get(workspace);
+    check(publish && typeof credential === "string" && /^gho_[a-zA-Z0-9]{36}$/.test(credential) && !signal.aborted);
+    return await publish(request, credential, signal);
+  } catch { throw Error("Branch publication not confirmed"); }
+}
+
+async function push(root: string, name: string, target: string, sha: string, credential: string, signal: AbortSignal) {
+  const ref = "refs/heads/" + target, src = sha + ":" + ref;
+  const url = "https://github.com/" + name + ".git";
+  const until = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+  const { stdout, code } = await new Promise<{ stdout: string; code: number | null }>((resolve, reject) => {
+    until.throwIfAborted();
+    // Empty lease = expected old OID zero. Even a fast-forward must fail if the ref exists.
+    const child = childProcess.spawn("/usr/bin/prlimit", [...limits, ...gitOptions, "push", "--porcelain",
+      "--no-verify", "--no-follow-tags", "--no-recurse-submodules", "--force-with-lease=" + ref + ":", url, src],
+    { cwd: root, detached: true, stdio: ["ignore", "pipe", "ignore"], env: {
+      ...environment(root, "https"), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http." + url + ".extraHeader",
+      GIT_CONFIG_VALUE_0: "Authorization: Basic " + Buffer.from("x-access-token:" + credential).toString("base64"),
+    } });
+    let stdout = "", failed = false;
+    const stop = () => {
+      failed = true;
+      if (child.pid) {
+        try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+      }
+    };
+    until.addEventListener("abort", stop, { once: true });
+    child.once("error", stop);
+    child.stdout.once("error", stop);
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (failed) return;
+      if (stdout.length + chunk.length > 4096) stop();
+      else stdout += chunk.toString("latin1");
+    });
+    child.once("close", code => {
+      until.removeEventListener("abort", stop);
+      if (failed || until.aborted) reject(Error());
+      else resolve({ stdout, code });
+    });
+  });
+  const [destination, status, done, end, ...extra] = stdout.split("\n");
+  check(!until.aborted && destination === "To " + url && done === "Done" && end === "" && !extra.length);
+  if (code === 0 && status === "*\t" + src + "\t[new branch]") return "created" as const;
+  check((code === 0 && status === "=\t" + src + "\t[up to date]") ||
+    (code === 1 && status === "!\t" + src + "\t[rejected] (stale info)"));
+  return "exists" as const;
+}
+
+export async function openRepository({ id, name, branch, sha: baseSha, ownerId, canPush }: Repository, signal: AbortSignal) {
   check(!signal.aborted && Number.isSafeInteger(id) && id > 0
     && typeof name === "string" && /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9_][a-z0-9._-]{0,99}$/i.test(name)
     && !name.includes("..") && !/\.git$/i.test(name)
@@ -63,8 +119,10 @@ export async function openRepository({ id, name, branch, sha: baseSha }: Reposit
     && typeof baseSha === "string" && revision.test(baseSha) && !/^0+$/.test(baseSha));
   const root = mkdtempSync(join(tmpdir(), "iris-public-"));
   let closed = false;
+  let publishing: AbortController | undefined;
   function close() {
     if (closed) return;
+    publishing?.abort();
     rmSync(root, { force: true, recursive: true, maxRetries: 3 });
     closed = true;
   }
@@ -167,7 +225,7 @@ export async function openRepository({ id, name, branch, sha: baseSha }: Reposit
 
     function commit(expectedHead: string, path: string, candidate: string) {
       const file = files.get(path);
-      check(file && (!edited || edited === path) && typeof candidate === "string"
+      check(!publishing && file && (!edited || edited === path) && typeof candidate === "string"
         && candidate.length <= maxFile && Buffer.byteLength(candidate) <= maxFile
         && candidate.isWellFormed() && !candidate.includes("\0"));
       verify(expectedHead);
@@ -201,7 +259,21 @@ export async function openRepository({ id, name, branch, sha: baseSha }: Reposit
       return { baseSha, headSha, patch };
     }
 
-    return { files: [...files.keys()], read, commit, review, close };
+    const workspace = { files: [...files.keys()], read, commit, review, close };
+    publishers.set(workspace, async (request, credential, signal) => {
+      const { actorId, repoId, repo, base, baseSha: start, head: target, headSha, onlyIfAbsent } = request;
+      check(!closed && !publishing && Object.keys(request).length === 8
+        && onlyIfAbsent === true && repoId === id && repo === name && base === branch
+        && start === baseSha && headSha === head && typeof target === "string" && target !== branch
+        && /^iris\/[a-f0-9]{64}$/.test(target) && typeof ownerId === "string" && /^[1-9][0-9]{0,15}$/.test(ownerId)
+        && actorId === ownerId && canPush === true);
+      review(headSha);
+      publishing = new AbortController();
+      try {
+        return await push(root, name, target, headSha, credential, AbortSignal.any([signal, publishing.signal]));
+      } finally { publishing = undefined; }
+    });
+    return workspace;
   } catch {
     close();
     throw Error("Public repository unavailable");
