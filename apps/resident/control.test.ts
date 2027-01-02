@@ -19,14 +19,14 @@ const origin = "http://" + host;
 
 function fixture(t: TestContext, pause?: "open" | "close") {
   const pool = {} as Pool;
-  const sessions: { signal: AbortSignal; closes: number }[] = [];
+  const sessions: { signal: AbortSignal; closes: number; publish: boolean }[] = [];
   const gate = Promise.withResolvers<void>();
   const start: typeof liveSession = async (db, names, kiro, signal, deps, flowers, persistent) => {
     assert.equal(db, pool);
     assert.deepEqual(names, request.names);
     assert.equal(kiro, false);
     assert.ok(deps && flowers && persistent);
-    const session = { signal, closes: 0 };
+    const session = { signal, closes: 0, publish: typeof deps.publish === "function" };
     sessions.push(session);
     if (pause === "open") await gate.promise;
     return {
@@ -124,11 +124,25 @@ test("disconnect revokes access before cleanup and reconnect rotates both creden
   assert.equal(sessions.length, 2);
 });
 
+test("draft publication needs the boolean opt-in on this exact connection", timeout, async t => {
+  const { connect, sessions } = fixture(t);
+  for (const allowDraftPR of [undefined, true, false]) {
+    const socket = connect();
+    const result = await socket.call("session.open", { ...request, allowDraftPR }) as { allowDraftPR?: boolean };
+    assert.equal(sessions.at(-1)?.publish, allowDraftPR === true);
+    assert.equal(result.allowDraftPR, allowDraftPR || undefined);
+    await assert.rejects(socket.call("tools.verifyPublication", { proof: "unbound", sequence: 1 }));
+    socket.client.end();
+    await tick();
+  }
+});
+
 test("revision mismatch and invalid session options never reach the live service", timeout, async t => {
   assert.throws(() => control({} as Pool, "main", ""));
   const { bridge, connect, sessions } = fixture(t);
   for (const changes of [{ revision: "b".repeat(40) }, { names: [] }, { names: ["lab/public", "Lab/Public"] },
-    { names: ["lab/public/other"] }, { kiro: "yes" }, { extra: 1 }]) {
+    { names: ["lab/public/other"] }, { kiro: "yes" }, { extra: 1 }, { allowDraftPR: "true" },
+    { allowDraftPR: true, names: ["lab/public", "lab/other"] }, { allowDraftPR: true, extra: 1 }]) {
     const connection = connect();
     await assert.rejects(connection.call("session.open", { ...request, ...changes }));
     assert.equal(connection.server.destroyed, true);

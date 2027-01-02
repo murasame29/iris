@@ -3,6 +3,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 import { flowersRuntime, context } from "../../poc/flowers/runtime.ts";
 import { host } from "../../poc/web/http.ts";
 import { localFlowers } from "./adapter.ts";
+import { publication } from "./credentials.ts";
 import { identity } from "./identity.ts";
 import { peer, type Handler } from "./peer.ts";
 import { localTools } from "./workspace.ts";
@@ -65,10 +66,29 @@ async function forward(pod: string, lifetime: AbortSignal, lost: () => void) {
   finally { until.removeEventListener("abort", fail); }
 }
 
-type Options = { context?: string; names: string[]; kiro: boolean; signal: AbortSignal };
+type Options = { context?: string; names: string[]; kiro: boolean; allowDraftPR?: boolean; signal: AbortSignal };
+
+const destination = (name: string) =>
+  /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\/[a-z0-9_][a-z0-9._-]{0,99}$/i.test(name)
+  && !name.includes("..") && !/\.git$/i.test(name);
+
+export function operatorOptions(argv: string[]) {
+  const [option, selected, ...args] = argv;
+  const flag = "--kiro-included-credits", publish = "--allow-draft-pr";
+  const names = args.filter(x => x !== flag && x !== publish);
+  const allowDraftPR = args.includes(publish);
+  if (option !== "--context" || selected !== context || new Set(args).size !== args.length || !names.length
+      || !names.every(destination) || (allowDraftPR && names.length !== 1)) {
+    throw Error("Expected --context admin@flowers owner/repo [--kiro-included-credits] [--allow-draft-pr]");
+  }
+  return { context, names, kiro: args.includes(flag), allowDraftPR };
+}
 
 export async function withResident(use: (origin: string) => Promise<void>, options: Options) {
-  if (options.context !== context || !options.names.length || options.signal.aborted) throw Error("Expected --context admin@flowers and owner/repo");
+  const allowDraftPR = options.allowDraftPR === true;
+  const names = [...options.names];
+  if (options.context !== context || !names.length || options.signal.aborted
+      || (allowDraftPR && (names.length !== 1 || !destination(names[0])))) throw Error("Expected --context admin@flowers and owner/repo");
   const stop = new AbortController();
   const lost = () => stop.abort();
   const signal = AbortSignal.any([options.signal, stop.signal]);
@@ -82,17 +102,18 @@ export async function withResident(use: (origin: string) => Promise<void>, optio
       if (!isDeepStrictEqual(expected, await target(signal))) throw Error();
       const rpc = child(["exec", "-i", "pod/" + expected.pod, "-c", "iris", "--", "node", "apps/resident/link.ts"], lost);
       try {
-        const sandbox = localFlowers(flowersRuntime(context), options.names);
-        let enabled = false;
+        const sandbox = localFlowers(flowersRuntime(context), names);
+        let enabled = false, publicationReady = false;
         const handle: Handler = async (method, body, s) => {
           if (!enabled || signal.aborted) throw Error();
+          if (method === "tools.publish" && !publicationReady) throw Error();
           if (method.startsWith("sandbox.")) return sandbox.handle(method, body, s);
           if (method.startsWith("tools.")) return tools.handle(method, body, s);
           throw Error();
         };
         const channel = peer(rpc.proc.stdout, rpc.proc.stdin, handle, signal);
         void channel.closed.then(lost);
-        const tools = localTools(options.names, options.kiro, channel.call);
+        const tools = localTools(names, options.kiro, channel.call, undefined, allowDraftPR ? publication : undefined);
         let timer: NodeJS.Timeout | undefined;
         try {
           if (!isDeepStrictEqual(expected, await target(signal))) throw Error();
@@ -103,11 +124,13 @@ export async function withResident(use: (origin: string) => Promise<void>, optio
               .then(ok => { if (ok !== true) lost(); }, lost);
           }, 10_000);
           const result = await channel.call("session.open", {
-            names: options.names, kiro: options.kiro, revision: expected.revision,
-          }, AbortSignal.any([signal, AbortSignal.timeout(150_000)])) as { launch: string; revision: string };
+            names, kiro: options.kiro, revision: expected.revision, ...(allowDraftPR && { allowDraftPR }),
+          }, AbortSignal.any([signal, AbortSignal.timeout(150_000)])) as { launch: string; revision: string; allowDraftPR?: boolean };
           if (result?.revision !== expected.revision || !/^[a-f0-9]{64}$/.test(result.launch)
+              || (result.allowDraftPR ?? false) !== allowDraftPR
               || !isDeepStrictEqual(expected, await target(signal))) throw Error();
           stage = "session";
+          publicationReady = allowDraftPR;
           const ended = Promise.withResolvers<void>();
           const abort = () => ended.resolve();
           signal.throwIfAborted();
@@ -129,11 +152,7 @@ export async function withResident(use: (origin: string) => Promise<void>, optio
 }
 
 if (import.meta.main) {
-  const args = process.argv.slice(2);
-  const flag = "--kiro-included-credits";
-  if (args.shift() !== "--context" || args.shift() !== context || !args.length || new Set(args).size !== args.length) {
-    throw Error("Expected --context admin@flowers owner/repo [--kiro-included-credits]");
-  }
+  const options = operatorOptions(process.argv.slice(2));
   const stop = new AbortController();
   const end = () => stop.abort();
   process.once("SIGINT", end);
@@ -141,5 +160,5 @@ if (import.meta.main) {
   await withResident(async origin => {
     console.log("Iris · flowers  本人専用の起動 URL です。共有しないでください。Ctrl+C で切断\n" + origin);
     await new Promise<void>(resolve => stop.signal.addEventListener("abort", () => resolve(), { once: true }));
-  }, { context, names: args.filter(name => name !== flag), kiro: args.includes(flag), signal: stop.signal });
+  }, { ...options, signal: stop.signal });
 }

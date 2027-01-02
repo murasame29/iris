@@ -1,9 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isHarnessRequest, type HarnessRequest } from "../../packages/harness/index.ts";
+import { matches, snapshot, type Checks, type Current, type Draft } from "../../packages/internal-git/draft.ts";
+import type { submitGitHub } from "../../packages/internal-git/publish.ts";
 import { eligible, openRepository } from "../../packages/internal-git/repository.ts";
+import { approvedRefs, type Submission } from "../../packages/internal-git/submission.ts";
 import { githubCatalog, type Repository } from "../../packages/repositories/github.ts";
 import { singleEdit } from "../../poc/flowers/proposal.ts";
+import { functional, workflowSha } from "../../poc/flowers/runtime.ts";
 import { containsCredential, editPrompt, kiroEditor } from "../../poc/harness/kiro-edit.ts";
 import { ollamaEditor } from "../../poc/harness/ollama-edit.ts";
 import type { LiveDependencies, Workspace } from "../../poc/web/live.ts";
@@ -11,6 +15,7 @@ import type { Handler } from "./peer.ts";
 
 type Call = (method: string, body: unknown, signal: AbortSignal) => Promise<unknown>;
 type Git = Awaited<ReturnType<typeof openRepository>>;
+type Publisher = { submit: typeof submitGitHub; credential: Parameters<typeof submitGitHub>[0]["credential"] };
 type Local = {
   catalog: ReturnType<typeof githubCatalog>;
   open(repo: Repository, signal: AbortSignal): Promise<Git>;
@@ -18,13 +23,15 @@ type Local = {
   ollama: typeof kiroEditor;
 };
 type Position = { id: string; repoId: number; sha: string };
-type Remote = Position & { path?: string; source?: string; proposal?: string };
+type Remote = Position & { repo: Repository; path?: string; source?: string; proposal?: string };
+type Publication = Position & { path: string; ticket: string; draft: Draft };
 type Model = Position & { ticket: string; path: string; sourceDigest: string; request: HarnessRequest;
   sandboxUid: string; deadline: number };
 type Methods = {
   list: Record<string, never>; current: Repository; open: Repository;
   read: Position & { path: string }; commit: Position & { path: string; digest: string };
   review: Position; close: { id: string }; model: Model; authorize: { proof: string };
+  publish: Publication;
 };
 
 const denied = "Workspace operation denied";
@@ -68,26 +75,116 @@ function review(value: unknown, base: string, head: string): asserts value is Re
     && value.patch.startsWith("diff --git ") && value.patch.endsWith("\n"));
 }
 
+function approved(value: unknown, repo: Repository, head: string, path: string) {
+  const d = snapshot(value as Draft);
+  check(d && isDeepStrictEqual(d, value) && repo.canPush && d.ownerId === repo.ownerId
+    && d.repoId === repo.id && d.repo === repo.name && d.branch === repo.branch && d.baseSha === repo.sha
+    && d.sha === head && d.attempt === 1 && d.workflowSha === workflowSha && d.tests === (functional(repo.name, path) ? 4 : 2));
+  return d;
+}
+
+function outcome(value: unknown, draft: Draft, confirmations: number): Submission {
+  const status = (value as Submission)?.status;
+  if (status === "denied" || status === "cancelled") {
+    shape(value, ["status"]);
+    return { status };
+  }
+  const { head } = approvedRefs(draft);
+  shape(value, status === "created" ? ["status", "head", "number"] : ["status", "head"]);
+  check(value.head === head && confirmations >= 2);
+  if (status === "created") {
+    check(confirmations === 4 && number(value.number));
+    return { status, head, number: value.number };
+  }
+  check(status === "branch_exists" || status === "branch_unknown" || status === "branch_only" || status === "draft_unknown");
+  return { status, head };
+}
+
 type Open = {
   repo: Repository; git: Git; head: string; stop: AbortController;
   path?: string; read?: string; proposal?: string; busy?: Promise<void>;
+  submitted?: string; verifying?: boolean;
 };
 
 // Only this end has credentials. No RPC can supply a URL, command, configuration or source for inference.
 export function localTools(names: string[], kiro: boolean, call: Call,
-  deps: Local = { catalog: githubCatalog(names), open: openRepository, kiro: kiroEditor, ollama: ollamaEditor }) {
+  deps: Local = { catalog: githubCatalog(names), open: openRepository, kiro: kiroEditor, ollama: ollamaEditor },
+  publisher?: Publisher) {
+  check(!publisher || names.length === 1);
   const lifetime = new AbortController();
   const configured = names.map(name => name.toLowerCase());
   const pinned = new Map<number, Repository>();
   const work = new Map<string, Open>();
   const pending = new Set<Promise<unknown>>();
   const tickets = new Set<string>();
+  const submissions = new Set<string>();
   let listing = false, opening = 0, modeling = false;
 
   async function current(repo: Repository, signal: AbortSignal) {
     signal.throwIfAborted();
     if (await deps.catalog.current(repo, signal).catch(() => false) !== true && !signal.aborted) lifetime.abort();
     signal.throwIfAborted();
+  }
+
+  async function publish(entry: Open, body: Publication, parent: AbortSignal) {
+    const { git, repo, head } = entry;
+    const { ticket, path } = body;
+    check(publisher && uid(ticket) && entry.path === path && !entry.proposal && entry.submitted !== head);
+    const draft = approved(body.draft, repo, head, path);
+    check(!submissions.has(draft.runId) && submissions.size < 20);
+    submissions.add(draft.runId);
+    entry.submitted = head;
+    const approvalId = "publish-" + draft.runId;
+    const proof = digest(JSON.stringify(body));
+    const signal = AbortSignal.any([parent, AbortSignal.timeout(125_000)]);
+    let reserved = false, consumed = false, requested = false, confirmations = 0;
+    // The initial reservation and every pre-write check must reach the same live server-side gate.
+    async function verify(until: AbortSignal) {
+      until.throwIfAborted();
+      const sequence = confirmations + 1;
+      check(!entry.verifying && sequence <= 4);
+      entry.verifying = true;
+      try {
+        const response = await call("tools.verifyPublication", { proof, sequence }, until);
+        shape(response, ["proof", "sequence", "current"]);
+        const live = response.current as Current;
+        check(response.proof === proof && response.sequence === sequence && !until.aborted && matches(draft, live));
+        confirmations = sequence;
+        return live;
+      } finally { entry.verifying = false; }
+    }
+    await current(repo, signal);
+    review(git.review(head), repo.sha, head);
+    const result = await publisher.submit({
+      workspace: git,
+      async consumePublication(id, actor, s) {
+        if (reserved || id !== approvalId || actor !== draft.ownerId) return;
+        reserved = true;
+        await verify(AbortSignal.any([signal, s]));
+        consumed = true;
+        return { action: "publish-draft", draft };
+      },
+      async credential(actor, s) {
+        check(consumed && !requested && actor === draft.ownerId);
+        requested = true;
+        const until = AbortSignal.any([signal, s]);
+        until.throwIfAborted();
+        return publisher.credential(actor, until);
+      },
+      checks: {
+        async canWrite(d) {
+          check(requested && isDeepStrictEqual(d, draft));
+          await current(repo, signal);
+          return true;
+        },
+        async current(d) {
+          check(requested && isDeepStrictEqual(d, draft));
+          return verify(signal);
+        },
+      },
+    }, draft, approvalId, draft.ownerId, signal);
+    signal.throwIfAborted();
+    return outcome(result, draft, confirmations);
   }
 
   async function execute(method: string, body: unknown, parent: AbortSignal): Promise<unknown> {
@@ -142,14 +239,25 @@ export function localTools(names: string[], kiro: boolean, call: Call,
     }
     const keys = ["id", "repoId", "sha"];
     const model = method === "tools.model";
-    check(model || method === "tools.read" || method === "tools.commit" || method === "tools.review");
+    const publishing = method === "tools.publish";
+    check(model || publishing || method === "tools.read" || method === "tools.commit" || method === "tools.review");
     if (method !== "tools.review") keys.push("path");
+    if (publishing) keys.push("ticket", "draft");
     if (model) keys.push("ticket", "sourceDigest", "request", "sandboxUid", "deadline");
     if (method === "tools.commit") keys.push("digest");
     shape(body, keys);
     const { git, repo, head } = entry;
-    check(!entry.busy && body.repoId === repo.id && body.sha === head && (!model || !modeling));
+    check(body.repoId === repo.id && body.sha === head && (!model || !modeling));
     const until = AbortSignal.any([signal, entry.stop.signal]);
+    // The resident's evidence check reads this very workspace. No mutation may re-enter.
+    if (method === "tools.review" && entry.verifying) {
+      await current(repo, until);
+      check(entry.verifying && entry.head === head);
+      const result = git.review(head);
+      review(result, repo.sha, head);
+      return result;
+    }
+    check(!entry.busy);
     const done = Promise.withResolvers<void>();
     entry.busy = done.promise;
     if (model) modeling = true;
@@ -162,6 +270,7 @@ export function localTools(names: string[], kiro: boolean, call: Call,
       }
       const path = body.path;
       check(typeof path === "string" && git.files.includes(path) && (!entry.path || path === entry.path));
+      if (publishing) return await publish(entry, body as Publication, until);
       if (method === "tools.read") {
         await current(repo, until);
         const source = git.read(path);
@@ -236,8 +345,11 @@ export function localTools(names: string[], kiro: boolean, call: Call,
   return { handle, close };
 }
 
-export function remoteTools(call: Call, signal: AbortSignal): { handle: Handler; deps: LiveDependencies } {
+export function remoteTools(call: Call, signal: AbortSignal, allowDraftPR = false): { handle: Handler; deps: LiveDependencies } {
   const work = new WeakMap<Workspace, Remote>();
+  const submitted = new Set<string>();
+  let publication: { proof: string; draft: Draft; checks: Checks; until: AbortSignal; confirmations: number;
+    checking: boolean; failed: boolean } | undefined;
   let pending: { proof: string; authorize: Parameters<typeof kiroEditor>[1]; until: AbortSignal;
     asked: boolean; granted: boolean } | undefined;
 
@@ -252,6 +364,22 @@ export function remoteTools(call: Call, signal: AbortSignal): { handle: Handler;
   }
 
   const handle: Handler = async (method, body, parent) => {
+    if (method === "tools.verifyPublication") {
+      shape(body, ["proof", "sequence"]);
+      const gate = publication;
+      check(gate && !gate.checking && !gate.failed && body.proof === gate.proof
+        && body.sequence === gate.confirmations + 1 && body.sequence <= 4);
+      const until = AbortSignal.any([parent, signal, gate.until]);
+      gate.checking = true;
+      try {
+        until.throwIfAborted();
+        check(await gate.checks.canWrite(gate.draft) === true && !until.aborted);
+        const current = await gate.checks.current(gate.draft);
+        check(current && matches(gate.draft, current) && !until.aborted && publication === gate);
+        return { proof: gate.proof, sequence: ++gate.confirmations, current };
+      } catch { gate.failed = true; throw Error(denied); }
+      finally { gate.checking = false; }
+    }
     shape(body, ["proof"]);
     const gate = pending;
     check(method === "tools.authorize" && gate && !gate.asked && body.proof === gate.proof);
@@ -305,7 +433,7 @@ export function remoteTools(call: Call, signal: AbortSignal): { handle: Handler;
       check(uid(result.id));
       files(result.files);
       const id = result.id, repoId = repo.id;
-      const item: Remote = { id, repoId, sha: repo.sha };
+      const item: Remote = { id, repoId, sha: repo.sha, repo: Object.freeze({ ...repo }) };
       const workspace: Workspace = {
         files: [...result.files],
         async read(path) {
@@ -339,6 +467,28 @@ export function remoteTools(call: Call, signal: AbortSignal): { handle: Handler;
     },
     kiro: editor("kiro-cli"), ollama: editor("ollama"),
     async check() { throw Error("Flowers grading required"); },
+  };
+  if (allowDraftPR === true) deps.publish = async (workspace, expected, checks, parent) => {
+    const item = work.get(workspace);
+    if (!item?.path || item.proposal || publication || submitted.has(expected.runId) || submitted.size >= 20) {
+      return { status: "denied" };
+    }
+    const draft = approved(expected, item.repo, item.sha, item.path);
+    const { head } = approvedRefs(draft);
+    const body: Publication = { id: item.id, repoId: item.repoId, sha: item.sha, path: item.path, ticket: randomUUID(), draft };
+    const until = AbortSignal.any([signal, parent, AbortSignal.timeout(130_000)]);
+    submitted.add(draft.runId);
+    if (until.aborted) return { status: "draft_unknown", head };
+    const gate = publication = { proof: digest(JSON.stringify(body)), draft, checks, until,
+      confirmations: 0, checking: false, failed: false };
+    try {
+      const result = await send("publish", body, until);
+      check(work.get(workspace) === item && item.sha === draft.sha && !gate.checking && !until.aborted);
+      return outcome(result, draft, gate.confirmations);
+    } catch {
+      // A lost response can follow either write. The journal must never imply a safe retry.
+      return { status: "draft_unknown", head };
+    } finally { publication = undefined; }
   };
   return { handle, deps };
 }
