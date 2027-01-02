@@ -4,13 +4,17 @@ React と Vite の画面で日本語と英語を切り替えられる。使い�
 
 | コマンド | 対象とモデル |
 | --- | --- |
-| `npm run connect:flowers -- --context admin@flowers murasame29/iris` | [flowers の常駐 Web・API・Controller](../resident/) に接続。Kiro の利用時のみ末尾に `--kiro-included-credits` を指定 |
+| `bash apps/resident/connect.sh --context admin@flowers murasame29/iris` | [flowers の常駐 Web・API・Controller](../resident/) に接続。Kiro の利用時のみ末尾に `--kiro-included-credits` を指定 |
 | `npm run demo:github -- murasame29/iris` | GitHub の公開ファイルを選び、ローカル Ollama で編集 |
 | `npm run demo:github -- murasame29/iris --kiro-included-credits` | Ollama と Kiro CLI を選択可。Kiro 選択時はファイルと依頼を外部に送り、クレジットを使用 |
-| `npm run demo:flowers -- --context admin@flowers murasame29/iris` | [flowers の隔離実行と常駐 DB](../../poc/flowers/)。Kiro は末尾に `--kiro-included-credits` を付けると選択可 |
+| `npm run demo:github -- --context admin@flowers murasame29/iris` | [flowers の Agent Sandbox](../../poc/flowers/) と使い捨てのローカル DB。Kiro は末尾に `--kiro-included-credits` を付けると選択可 |
 | `npm run demo:web` | 固定の加算課題をモデル接続なしで実行 |
 
-実モデルの準備、起動時の一度限りの URL、追加指示、静的検査と制約は[公開ファイルの編集手順](../../poc/web/)を参照。どのモードも GitHub への書き込みは行わない。
+実モデルの準備、起動時の一度限りの URL、追加指示、静的検査と制約は[公開ファイルの編集手順](../../poc/web/)を参照。WSL では Linux の Bash で実行する。常駐版のイメージと CLI の接続先は従来版のまま。新しい画面と Kiro の処理を試すには上の一時 DB のデモを使う。新しい常駐版がマイグレーション 008 を適用するまでは、このブランチの `demo:flowers` を旧版の DB に接続しない。
+
+新しい実モデル画面では Ollama は 1 回だけ呼ぶ。Kiro は 1〜5 件の完了条件を設定し、編集と確認を繰り返す。1 Run 最大 10 回、Sandbox や送信前の確認も含めて全体で 240 秒まで。明確な全文英訳の依頼では、未翻訳の行や文書構造の変化も調べる。検査失敗後の一般的な CI 再試行は未対応。
+
+デモと通常の常駐接続では GitHub に書き込まない。新しい常駐版で公開リポジトリ 1 件に `--allow-draft-pr` を指定したときだけ、対象の Run に「GitHub に提出…」が表示される。差分と提出先を確認して明示的に作成を指示すると、本人の公開ブランチと Draft PR を作る。GitHub Actions の実行で料金が発生する可能性がある。「Iris で承認」は確認記録だけを保存し、その Run は提出できなくなる。[提出手順と結果の確認](../resident/#github-に-draft-pr-を提出する場合)を参照。
 
 以下は固定課題の手順。初回の起動で 1 件を自動実行する。ローカルの Git、PostgreSQL と隔離 CI を使う。Codex ACP、Kiro CLI、Kiro Crew の選択は保存するが、固定課題では全経路に同じ固定の修正案を返す。モデルのクレジットと GitHub の資格情報は不要。
 
@@ -51,6 +55,8 @@ npm run demo:web
 [セッション](../../poc/web/session.ts) は固定の所有者とリポジトリを使う。入力した指示は DB に保存し、最初の指示の冒頭をタイトルに使う。任意のコード、コマンド、接続先、トークンは受け付けない。試行ごとに検証用 ID を割り当て、[固定のプログラムをホストから分離して採点](../../poc/ci/isolated.md)する。Kubernetes Agent Sandbox と Gitea Actions は[別の通し試験](../../poc/e2e/)で検証する。
 
 ## ブラウザ試験
+
+Draft PR の画面だけを試すには Chromium を用意して `npm run test:publication` を実行する。ビルド済みの画面と模擬 API を Playwright 内で返し、日英の確認、取消、提出結果の表示と再送防止を調べる。常駐版や実 GitHub には接続しない。
 
 Playwright に対応した Chromium を初回に用意する。サーバーを停止した状態で実行する。専用の一時 DB とローカルサーバーを起動し、日英の切り替え、入力と承認対象の保持、タスク検索、狭い画面での操作、ブラウザの外部リクエストやコンソールエラーがないことを確認する。
 

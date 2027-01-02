@@ -2,9 +2,15 @@
 
 Kubernetes 上で動くセルフホスト型の開発エージェント基盤。依頼ごとに Codex、Kiro CLI、Kiro Crew を選び、クラスタ内の Git と CI で修正を繰り返す。依頼者が確認した変更だけを、本人の権限で GitHub に提出することを目指す。
 
-[M0 技術検証](https://github.com/murasame29/iris/issues/1) と後続の実装を並行している。Kiro CLI、ローカル推論の Codex ACP、標準 KAS を使う Kiro Crew で、加算の修正から Gitea Actions の再テストと差分復元まで確認した。[設計方針と実行の安全条件](docs/adr/0001-m0.md) を決定した。[ローカルの Web UI](apps/web/) で GitHub の公開ファイルを選び、実モデルによる編集、追加指示、差分の確認、ローカル承認を試せる。[flowers の常駐版](apps/resident/) は Web、API、Controller、PostgreSQL をクラスタで動かし、実ファイルの編集・検査を [Agent Sandbox](poc/flowers/) で行う。本人の認証、モデル接続、一時 Git、Sandbox 操作用の kubectl は管理端末に置く。GitHub への提出は未接続。
+[M0 技術検証](https://github.com/murasame29/iris/issues/1) と後続の実装を並行している。Kiro CLI、ローカル推論の Codex ACP、標準 KAS を使う Kiro Crew で、加算の修正から Gitea Actions の再テストと差分復元まで確認した。[設計方針と実行の安全条件](docs/adr/0001-m0.md) を決定した。[ローカルの Web UI](apps/web/) で GitHub の公開ファイルを選び、実モデルによる編集、追加指示、差分の確認、ローカル承認を試せる。[flowers の常駐版](apps/resident/) は Web、API、Controller、PostgreSQL をクラスタで動かし、実ファイルの編集・検査を [Agent Sandbox](poc/flowers/) で行う。本人の認証、モデル接続、一時 Git、Sandbox 操作用の kubectl は管理端末に置く。このブランチでは、Kiro CLI の反復編集と、本人が別途承認する Draft PR 提出を実装した。どちらも flowers の新イメージと管理端末の更新が必要。
 
 **M1 の Run は [Kubernetes Agent Sandbox](poc/sandbox/) で実行する。** Run ごとに Sandbox と一時領域を分離する。修正ループでは前の Sandbox を回収してから次の試行を開始する。必要な CRD、Controller、実行条件が揃わないときは開始せず、Job への自動切り替えは行わない。[採用理由と他の選択肢](docs/adr/0002-execution.md#実行基盤の比較) を参照。
+
+## 依頼をどこまで満たしたか確認する
+
+[公開ファイルの編集画面](poc/web/#モデルごとの動作)で Kiro CLI を選ぶと、依頼と対象ファイルから目標と 1〜5 件の完了条件を決める。編集後に元の依頼と各条件を照合し、満たしていない点を次の編集に渡す。最大 10 回のモデル呼び出しと、実行全体で 240 秒の上限がある。途中の案を承認や提出に使うことはできない。
+
+たとえば「README.mdに対して全行英語にして」では、[全文英訳の検査](poc/harness/english.ts)で日本語の本文が残った行や、リンク先の変化、行の欠落を探す。検査で残った行を次の編集に指定し、内容の確認は別のモデル呼び出しで行う。合格後も人が差分を確認する。現在は 1 ファイルが対象で、Ollama は 1 回だけ編集する。リポジトリ横断の作業や実リポジトリの CI 失敗後の自動再修正には未対応。
 
 ## 実装済みの範囲
 
@@ -15,7 +21,7 @@ Kubernetes 上で動くセルフホスト型の開発エージェント基盤。
 - [単一ユーザー向け API](apps/api/) で Task と Run の作成・参照、停止、SSE での状態配信、成功した修正の差分と CI の取得を行う。本人確認とリポジトリ権限の照会は呼び出し側から渡す。
 - [PostgreSQL](packages/tasks/) に試行の取得と結果を記録し、[Controller](apps/controller/) が実行中の権限・停止と UID による回収を扱う。同じ試行を複数のワーカーに渡しても開始できるのは 1 件だけ。
 - [既存クラスタでの通し試験](poc/e2e/#api-から-agent-sandbox-まで) は固定の通信試験を実行する。本人認証と失効を模擬し、外部に API を公開しない。実リポジトリやモデルへの接続は含まない。
-- [Draft PR の提出判定](packages/internal-git/) は本人の承認内容と最新の提出先・修正 SHA・CI・書き込み権限を照合する。承認は PostgreSQL で一度だけ消費する。[新規ブランチの発行と Draft PR 作成](packages/internal-git/submission.md) は管理側の実装を一時 Git と模擬 GitHub API で検証した。画面の承認は Iris 内に限定している。
+- [Draft PR の提出判定](packages/internal-git/) は本人の承認内容と最新の提出先・修正 SHA・CI・書き込み権限を照合する。承認は PostgreSQL で一度だけ消費する。[新規ブランチの発行と Draft PR 作成](packages/internal-git/submission.md) は管理側の実装を一時 Git と模擬 GitHub API で検証した。「Iris で承認」は記録だけを保存する。GitHub への提出には常駐版の起動時に `--allow-draft-pr` を指定し、別の確認画面で提出先と SHA を承認する必要がある。実 GitHub への提出は未検証。
 
 ## 最初の動作確認
 
