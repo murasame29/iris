@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { chromium } from "playwright";
 import type { ReviewRun } from "./types.ts";
+import { verifyHistory } from "./browser-history.ts";
 import { withDemo } from "./server.ts";
 
 const args = process.argv.slice(2);
@@ -24,6 +25,8 @@ const instruction = docs ? "見出しの「" + before + "」を「" + after + "�
   : 'Fix the add function. Replace "a - b" with "a + b" and change nothing else.';
 
 // One opt-in request per explicit step. Never log the launch capability, raw instructions, model response or a failed page.
+const signal = AbortSignal.timeout(follow ? 680_000 : 420_000);
+let completed: ReviewRun | undefined;
 await withDemo(async url => {
   const browser = await chromium.launch();
   let stage = "launch";
@@ -156,6 +159,7 @@ await withDemo(async url => {
       await button("View approval").waitFor({ timeout: 90_000 });
     }
     assert.deepEqual(errors, []);
+    completed = { ...run, approved: !run.readOnly };
     console.log(JSON.stringify({ harness, path, base: run.baseSha, parent: run.continuedFrom, revision: run.headSha, check: check.runId,
       passed: check.passed, localApproval: await button("View approval").isVisible() }));
   } catch {
@@ -163,4 +167,7 @@ await withDemo(async url => {
     throw Error("Live browser test stopped at " + stage);
   }
   finally { await browser.close(); }
-}, { persistent, context: flowers ? "admin@flowers" : undefined, names: [name], kiro, signal: AbortSignal.timeout(follow ? 680_000 : 420_000) });
+}, { persistent, context: flowers ? "admin@flowers" : undefined, names: [name], kiro, signal });
+signal.throwIfAborted();
+assert.ok(completed);
+if (persistent) await verifyHistory("admin@flowers", completed);

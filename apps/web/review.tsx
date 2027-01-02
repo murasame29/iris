@@ -13,8 +13,8 @@ export const short = (id: string) => id.slice(0, 7);
 type Translate = ReturnType<typeof useLocale>["t"];
 
 export function flowersNotice(t: Translate) {
-  return t("管理端末からモデルを呼び出し、認証情報は管理端末で保持します。選択したファイルと編集指示を flowers の隔離された Agent Sandbox に渡し、変更を別の Sandbox で検査します。",
-    "The management host calls the model and keeps the credentials. An isolated Agent Sandbox on flowers receives the selected file and instructions. A separate Sandbox checks the edit.");
+  return t("管理端末からモデルを呼び出します。flowers の Agent Sandbox でファイルに修正を適用し、別の Sandbox で検査します。GitHub とモデルの認証情報は Sandbox に渡しません。",
+    "The management host calls the model. One Agent Sandbox on flowers applies the edit and another checks it. Neither receives GitHub or model credentials.");
 }
 
 // Counts come from each check, since the original and edited files may qualify for different checks.

@@ -102,8 +102,8 @@ export function LiveComposer({ config, run, busy, submit, onRepository }: {
         "The entire file, including the previous edit, and your instructions will be sent to Kiro and use credits.") :
         t("公開ファイルの全文と指示を Kiro に送信し、クレジットを消費します。",
           "The entire public file and your instructions will be sent to Kiro and use credits.")}</strong>}
-      {flowers && run && <span>{t("flowers の編集用 Sandbox にファイルと指示を渡し、別の Sandbox で検査します。認証情報は管理端末で保持します。",
-        "One flowers Sandbox receives the file and instructions. Another checks the edit. Credentials stay on the management host.")}</span>}
+      {flowers && run && <span>{t("flowers の編集用 Sandbox にファイルと置換内容を渡し、別の Sandbox で検査します。Sandbox に認証情報は渡しません。",
+        "One flowers Sandbox receives the file and replacement. Another checks the edit. Neither receives credentials.")}</span>}
       {model === "ollama" && (flowers ? t("管理端末で Ollama を呼び出します。", "The management host calls Ollama. ") :
         t("ローカルの Ollama で編集します。", "Edits run locally with Ollama. "))}
       {t("秘密情報は入力しないでください。モデルは自動で切り替わりません。",

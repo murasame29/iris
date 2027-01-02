@@ -12,6 +12,7 @@
     "demo:web": "npm run build:web && bash packages/tasks/test-postgres.sh web",
     "demo:github": "npm run build:web && bash packages/tasks/test-postgres.sh github",
     "demo:flowers": "npm run build:web && node poc/web/server.ts --flowers",
+    "test:flowers:history": "npm run build:web && node poc/web/browser-history.ts",
     "test:flowers": "npm run build:web && node poc/web/browser-live.ts --persistent",
     "test:github": "npm run build:web && bash packages/tasks/test-postgres.sh github-browser",
     "test:web": "npm run build:web && bash packages/tasks/test-postgres.sh browser",
